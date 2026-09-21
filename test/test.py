@@ -3,19 +3,16 @@
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles
+from cocotb.triggers import ClockCycles, RisingEdge
+
+HSYNC = 1 << 7
+RGB_MASK = 0b0111_0111   # uo_out bits for R, G and B
 
 
 @cocotb.test()
-async def test_project(dut):
-    dut._log.info("Start")
+async def test_vga_timing(dut):
+    cocotb.start_soon(Clock(dut.clk, 40, "ns").start())   # ~25 MHz
 
-    # Set the clock period to 10 us (100 KHz)
-    clock = Clock(dut.clk, 10, unit="us")
-    cocotb.start_soon(clock.start())
-
-    # Reset
-    dut._log.info("Reset")
     dut.ena.value = 1
     dut.ui_in.value = 0
     dut.uio_in.value = 0
@@ -23,18 +20,21 @@ async def test_project(dut):
     await ClockCycles(dut.clk, 10)
     dut.rst_n.value = 1
 
-    dut._log.info("Test project behavior")
+    # Find two consecutive hsync falling edges and measure the gap
+    edges = []
+    prev = 1
+    for cycle in range(2000):
+        await RisingEdge(dut.clk)
+        hs = 1 if (int(dut.uo_out.value) & HSYNC) else 0
+        if prev == 1 and hs == 0:
+            edges.append(cycle)
+            if len(edges) == 2:
+                break
+        prev = hs
 
-    # Set the input values you want to test
-    dut.ui_in.value = 20
-    dut.uio_in.value = 30
+    assert len(edges) == 2, "hsync never pulsed"
+    assert edges[1] - edges[0] == 800, f"line length {edges[1] - edges[0]}, expected 800"
 
-    # Wait for one clock cycle to see the output values
-    await ClockCycles(dut.clk, 1)
-
-    # The following assersion is just an example of how to check the output values.
-    # Change it to match the actual expected output of your module:
-    assert dut.uo_out.value == 50
-
-    # Keep testing the module by changing the input values, waiting for
-    # one or more clock cycles, and asserting the expected output values.
+    # During the sync pulse itself the colour outputs must be black
+    assert int(dut.uo_out.value) & RGB_MASK == 0, "colour not blanked during hsync"
+    dut._log.info("VGA line timing OK")
