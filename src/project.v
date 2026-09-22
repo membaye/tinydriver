@@ -5,6 +5,10 @@
 
 `default_nettype none
 
+// comment lines out to remove that feature and its area
+`define ENABLE_SCORE   // score digits, and the final score on the end screen
+`define ENABLE_STARS   // single-pixel stars in the sky
+
 module tt_um_tinydriver (
     input  wire [7:0] ui_in,
     output wire [7:0] uo_out,
@@ -39,25 +43,20 @@ module tt_um_tinydriver (
   );
 
   // ------------------------------------------------------------------
-  // Buttons: two-flop synchronizer (inputs are asynchronous to clk).
-  // Game logic samples them once per frame, which also debounces them.
+  // Buttons: one synchronizer stage. The game only acts on them once per
+  // frame, long after any metastability has settled; this also debounces.
   // ------------------------------------------------------------------
-  reg [4:0] btn_s1, btn_s2;
+  reg [4:0] btn;
   always @(posedge clk) begin
-    if (~rst_n) begin
-      btn_s1 <= 5'd0;
-      btn_s2 <= 5'd0;
-    end else begin
-      btn_s1 <= ui_in[4:0];
-      btn_s2 <= btn_s1;
-    end
+    if (~rst_n) btn <= 5'd0;
+    else        btn <= ui_in[4:0];
   end
 
-  wire inp_left  = btn_s2[0];
-  wire inp_right = btn_s2[1];
-  wire accel     = btn_s2[2];
-  wire brake     = btn_s2[3];
-  wire inp_start = btn_s2[4];
+  wire inp_left  = btn[0];
+  wire inp_right = btn[1];
+  wire accel     = btn[2];
+  wire brake     = btn[3];
+  wire inp_start = btn[4];
 
   localparam [9:0] HORIZON = 10'd160;
   localparam [9:0] DY_MIN  = 10'd24;   // don't draw closer to horizon (aliasing)
@@ -65,119 +64,123 @@ module tt_um_tinydriver (
   // ------------------------------------------------------------------
   // Game state: updated once per frame, during vertical blanking
   // ------------------------------------------------------------------
-  reg [15:0] odo;        // distance travelled, 3 fractional bits
+  reg [11:0] odo;        // distance travelled, 3 fractional bits
   reg [5:0]  speed;      // 0..63, in 1/8 distance units per frame
-  reg [9:0]  player_x;   // two's complement, road edges at +/-256
+  reg [8:0]  player_x;   // two's complement; crash beyond +/-224
   reg [4:0]  curve;      // two's complement, -15..15 (current bend)
-  reg [2:0]  fcount;     // frame counter for rate division
-  reg [15:0] lfsr;       // random track generator
-  reg [11:0] score;      // 3 BCD digits
-  reg [5:0]  secs;       // seconds left, binary (shown as a bar)
+  reg [7:0]  lfsr;       // random track generator
+  reg [5:0]  secs;       // seconds left (shown as a bar)
   reg [5:0]  sec_div;    // counts 60 frames = 1 second
-  reg [5:0]  crash_t;    // frames left in a crash (car stopped)
+  reg [1:0]  crash_t;    // seconds left in a crash
   reg        game_over;
+`ifdef ENABLE_SCORE
+  reg [11:0] score;      // 3 BCD digits
+`endif
 
-  wire frame_tick = (pix_y == 10'd480) && (pix_x == 10'd0);
-
-  wire [15:0] odo_next = odo + {10'd0, speed};
+  wire        frame_tick = (pix_y == 10'd480) && (pix_x == 10'd0);
+  wire        sec_tick   = (sec_div == 6'd59);
+  wire [2:0]  fc         = sec_div[2:0];   // doubles as a small frame counter
+  wire [11:0] odo_next   = odo + {6'd0, speed};
 
   // Track: each segment's bend comes from the LFSR; 1 in 4 are straights
   wire [4:0] lfsr_bend    = (lfsr[4:0] == 5'b10000) ? 5'b10001 : lfsr[4:0];
   wire [4:0] curve_target = (lfsr[7:6] == 2'b00) ? 5'd0 : lfsr_bend;
-  wire [15:0] lfsr_step   = lfsr[0] ? ({1'b0, lfsr[15:1]} ^ 16'hB400)
-                                    : {1'b0, lfsr[15:1]};
+  wire [7:0] lfsr_step    = lfsr[0] ? ({1'b0, lfsr[7:1]} ^ 8'hB8)
+                                    : {1'b0, lfsr[7:1]};
 
   wire       curve_neg = curve[4];
   wire [3:0] cmag      = curve_neg ? (~curve[3:0] + 4'd1) : curve[3:0];
 
-  // The car's edge reaches the pylons at about +/-224
-  wire hit_pylon = ($signed(player_x) > 10'sd224) || ($signed(player_x) < -10'sd224);
-  wire crashing  = (crash_t != 6'd0);
+  wire hit_pylon = ($signed(player_x) > 9'sd224) || ($signed(player_x) < -9'sd224);
+  wire crashing  = (crash_t != 2'd0);
 
   // Steering, plus centrifugal drift toward the outside of the bend.
-  // Flat out, any bend sharper than half the maximum beats full steering,
-  // and the sharpest bends need roughly a third of top speed.
-  wire [2:0]  steer      = 3'd3 + {1'b0, speed[5:4]};
-  wire [6:0]  drift_prod = cmag * speed[5:3];
-  wire [3:0]  drift      = drift_prod[6:3];
-  wire        moving     = (speed != 6'd0);
+  // Flat out, any bend sharper than half the maximum beats full steering.
+  wire [2:0] steer      = 3'd3 + {1'b0, speed[5:4]};
+  wire [6:0] drift_prod = cmag * speed[5:3];
+  wire [3:0] drift      = drift_prod[6:3];
+  wire       moving     = (speed != 6'd0);
 
-  wire signed [10:0] px_cur   = $signed({player_x[9], player_x});
-  wire signed [10:0] px_steer = px_cur
-      + ((inp_right && moving) ? $signed({8'd0, steer}) : 11'sd0)
-      - ((inp_left  && moving) ? $signed({8'd0, steer}) : 11'sd0);
-  wire signed [10:0] px_next  = curve_neg ? px_steer + $signed({7'd0, drift})
-                                          : px_steer - $signed({7'd0, drift});
+  wire signed [9:0] px_cur   = $signed({player_x[8], player_x});
+  wire signed [9:0] px_steer = px_cur
+      + ((inp_right && moving) ? $signed({7'd0, steer}) : 10'sd0)
+      - ((inp_left  && moving) ? $signed({7'd0, steer}) : 10'sd0);
+  wire signed [9:0] px_next  = curve_neg ? px_steer + $signed({6'd0, drift})
+                                         : px_steer - $signed({6'd0, drift});
 
-  // BCD helpers
+`ifdef ENABLE_SCORE
   wire [11:0] score_inc =
       (score[3:0] != 4'd9) ? {score[11:4], score[3:0] + 4'd1} :
       (score[7:4] != 4'd9) ? {score[11:8], score[7:4] + 4'd1, 4'd0} :
       (score[11:8] != 4'd9) ? {score[11:8] + 4'd1, 8'd0} : 12'h999;
-  wire sec_tick = (sec_div == 6'd59);
+`endif
 
   always @(posedge clk) begin
     if (~rst_n) begin
-      odo       <= 16'd0;
+      odo       <= 12'd0;
       speed     <= 6'd0;
-      player_x  <= 10'd0;
+      player_x  <= 9'd0;
       curve     <= 5'd0;
-      fcount    <= 3'd0;
-      lfsr      <= 16'hACE1;
-      score     <= 12'd0;
+      lfsr      <= 8'hE1;
       secs      <= 6'd60;
       sec_div   <= 6'd0;
-      crash_t   <= 6'd0;
+      crash_t   <= 2'd0;
       game_over <= 1'b0;
+`ifdef ENABLE_SCORE
+      score     <= 12'd0;
+`endif
     end else if (frame_tick) begin
-      fcount  <= fcount + 3'd1;
       sec_div <= sec_tick ? 6'd0 : sec_div + 6'd1;
       if (sec_tick && secs != 6'd0) secs <= secs - 6'd1;
 
       if (game_over) begin
         // Score screen: wait 5 seconds or Start, then new game
         if (secs == 6'd0 || inp_start) begin
-          odo       <= 16'd0;
-          player_x  <= 10'd0;
+          odo       <= 12'd0;
+          player_x  <= 9'd0;
           curve     <= 5'd0;
-          score     <= 12'd0;
           secs      <= 6'd60;
           sec_div   <= 6'd0;
           game_over <= 1'b0;
+`ifdef ENABLE_SCORE
+          score     <= 12'd0;
+`endif
         end
 
       end else if (secs == 6'd0) begin
-        // Time's up: show the score for 5 seconds
+        // Time's up: hold the final screen for 5 seconds
         game_over <= 1'b1;
         speed     <= 6'd0;
-        crash_t   <= 6'd0;
+        crash_t   <= 2'd0;
         secs      <= 6'd5;
         sec_div   <= 6'd0;
 
       end else begin
         odo <= odo_next;
+`ifdef ENABLE_SCORE
         if (odo_next[9] != odo[9])   score <= score_inc;   // +1 per 64 units
+`endif
         if (odo_next[11] != odo[11]) lfsr  <= lfsr_step;   // new track segment
 
         if (hit_pylon) begin
-          // Crash: stop, recentre, and sit out one second
+          // Crash: stop, recentre, and sit out 1-2 seconds
           speed    <= 6'd0;
-          player_x <= 10'd0;
-          crash_t  <= 6'd63;
+          player_x <= 9'd0;
+          crash_t  <= 2'd2;
         end else begin
-          player_x <= px_next[9:0];
-          if (crashing)
-            crash_t <= crash_t - 6'd1;
-          else if (brake)
+          player_x <= px_next[8:0];
+          if (crashing) begin
+            if (sec_tick) crash_t <= crash_t - 2'd1;
+          end else if (brake)
             speed <= (speed > 6'd2) ? speed - 6'd2 : 6'd0;
           else if (accel) begin
-            if (fcount[0] && speed != 6'd63) speed <= speed + 6'd1;
-          end else if (fcount == 3'd0 && moving)
+            if (fc[0] && speed != 6'd63) speed <= speed + 6'd1;
+          end else if (fc == 3'd0 && moving)
             speed <= speed - 6'd1;
         end
 
         // Ease the current bend toward the segment's target bend
-        if (fcount[0] == 1'b0) begin
+        if (fc[0] == 1'b0) begin
           if ($signed(curve) < $signed(curve_target))      curve <= curve + 5'd1;
           else if ($signed(curve) > $signed(curve_target)) curve <= curve - 5'd1;
         end
@@ -192,44 +195,49 @@ module tt_um_tinydriver (
   wire [9:0] next_dy   = next_y - HORIZON;
   wire       next_road = (next_y >= HORIZON + DY_MIN) && (next_y < 10'd480);
 
-  // Serial restoring divider: z = 8192 / dy, one quotient bit per clock
-  reg  [3:0]  div_cnt;
-  reg  [9:0]  div_rem;
-  reg  [13:0] div_q;
-  reg  [8:0]  div_d;
-  wire [9:0]  rem_shift = {div_rem[8:0], div_q[13]};
-  wire        rem_ge    = (rem_shift >= {1'b0, div_d});
+  // Serial restoring divider: z = 8192 / dy, one quotient bit per clock.
+  // 8192 has a single 1 bit, so instead of a dividend register we shift a
+  // 1 into the remainder on the first step only. Road rows (dy >= 24) have
+  // quotients up to 341, so 9 quotient bits are enough.
+  reg  [3:0] div_cnt;
+  reg  [8:0] div_rem;
+  reg  [8:0] div_q;
+  reg  [8:0] div_d;
+  wire       div_first = (div_cnt == 4'd14);
+  wire [9:0] rem_shift = {div_rem, div_first};
+  wire       rem_ge    = (rem_shift >= {1'b0, div_d});
+  wire [9:0] rem_sub   = rem_shift - {1'b0, div_d};
 
   always @(posedge clk) begin
     if (~rst_n) begin
       div_cnt <= 4'd0;
-      div_rem <= 10'd0;
-      div_q   <= 14'd0;
+      div_rem <= 9'd0;
+      div_q   <= 9'd0;
       div_d   <= 9'd0;
     end else if (pix_x == 10'd640) begin
       div_cnt <= 4'd14;
-      div_rem <= 10'd0;
-      div_q   <= 14'h2000;           // dividend 8192
+      div_rem <= 9'd0;
+      div_q   <= 9'd0;
       div_d   <= next_dy[8:0];
     end else if (div_cnt != 4'd0) begin
-      div_rem <= rem_ge ? (rem_shift - {1'b0, div_d}) : rem_shift;
-      div_q   <= {div_q[12:0], rem_ge};
+      div_rem <= rem_ge ? rem_sub[8:0] : rem_shift[8:0];
+      div_q   <= {div_q[7:0], rem_ge};
       div_cnt <= div_cnt - 4'd1;
     end
   end
 
   // Player offset grows linearly with dy: accumulate player_x once per line
-  reg  [18:0] acc;
-  wire [18:0] acc_next = (next_y == HORIZON) ? 19'd0
-                         : acc + {{9{player_x[9]}}, player_x};
+  reg  [17:0] acc;
+  wire [17:0] acc_next = (next_y == HORIZON) ? 18'd0
+                         : acc + {{9{player_x[8]}}, player_x};
 
-  // Bend offset = curve * z / 8 (sharper than before: windier road)
-  wire [8:0]  z_new = div_q[8:0];
+  // Bend offset = curve * z / 8
+  wire [8:0]  z_new = div_q;
   wire [12:0] cprod = z_new * cmag;
   wire [9:0]  coff  = cprod[12:3];
 
   wire signed [11:0] coff_s = curve_neg ? -$signed({2'b0, coff}) : $signed({2'b0, coff});
-  wire signed [11:0] term_s = $signed({acc_next[18], acc_next[18:8]});
+  wire signed [11:0] term_s = $signed({{2{acc_next[17]}}, acc_next[17:8]});
   wire signed [11:0] center_next = 12'sd320 + coff_s - term_s;
 
   // Pylons every 32 units of depth, 8 long; headlight falloff by depth
@@ -237,7 +245,6 @@ module tt_um_tinydriver (
   wire       post_next = next_road && (post_ph[4:3] == 2'b00);
   wire [1:0] lvl_next  = (z_new < 9'd96) ? 2'd3 : (z_new < 9'd200) ? 2'd2 : 2'd1;
 
-  reg        road_l;
   reg        post_l;
   reg [1:0]  lvl_l;
   reg [11:0] pl_c;     // road centre at the far end of the current pylon
@@ -245,15 +252,13 @@ module tt_um_tinydriver (
 
   always @(posedge clk) begin
     if (~rst_n) begin
-      acc    <= 19'd0;
-      road_l <= 1'b0;
+      acc    <= 18'd0;
       post_l <= 1'b0;
       lvl_l  <= 2'd0;
       pl_c   <= 12'd320;
       pl_w   <= 9'd0;
     end else if (pix_x == 10'd660) begin   // divider finished at 654
       acc    <= acc_next;
-      road_l <= next_road;
       post_l <= post_next;
       if (post_next && !post_l) begin      // first line of a new pylon
         pl_c  <= center_next;
@@ -264,20 +269,16 @@ module tt_um_tinydriver (
   end
 
   // ------------------------------------------------------------------
-  // Pixel path: pylons
+  // Pixel path: pylons. The two pylons sit at centre +/- w, so instead of
+  // measuring the distance to each one we test | |x - centre| - w | once.
   // ------------------------------------------------------------------
   wire signed [11:0] px = $signed({2'b00, pix_x});
-  wire signed [11:0] pc = $signed(pl_c);
-  wire signed [11:0] pw = $signed({3'b000, pl_w});
+  wire signed [11:0] e  = px - $signed(pl_c);
+  wire [11:0] ae = e[11] ? (12'd0 - e) : e;                // |x - centre|
+  wire signed [11:0] f  = $signed(ae) - $signed({3'b000, pl_w});
+  wire [11:0] af = f[11] ? (12'd0 - f) : f;                // distance to a pylon
 
-  wire signed [11:0] dl = px - (pc - pw);
-  wire signed [11:0] dr = px - (pc + pw);
-
-  wire [11:0] adl = dl[11] ? (12'd0 - dl) : dl;   // |dl|
-  wire [11:0] adr = dr[11] ? (12'd0 - dr) : dr;
-  wire [11:0] phw = {8'd0, pl_w[8:5]} + 12'd1;    // pylon half-width
-
-  wire pylon = road_l && post_l && ((adl < phw) || (adr < phw));
+  wire pylon = post_l && (af <= {8'd0, pl_w[8:5]});
 
   // ------------------------------------------------------------------
   // Pixel path: car (20x7 sprite at 4x, left half stored and mirrored)
@@ -312,13 +313,18 @@ module tt_um_tinydriver (
   wire       car     = in_car && (car_pix != 2'd0);
 
   // ------------------------------------------------------------------
-  // Pixel path: HUD (score, time bar) and end-of-game score
+  // Pixel path: HUD
   // ------------------------------------------------------------------
+  localparam [9:0] BAR_X = 10'd96;   // time bar: 8 px per second left
+
+  wire tbar = !game_over && (pix_y >= 10'd20) && (pix_y < 10'd32) &&
+              (pix_x >= BAR_X) && ((pix_x - BAR_X) < {1'b0, secs, 3'b000});
+
+`ifdef ENABLE_SCORE
   localparam [9:0] SC_X  = 10'd32;   // score, top left
   localparam [9:0] HUD_Y = 10'd16;
   localparam [9:0] BIG_X = 10'd272;  // score at 2x size on the end screen
   localparam [9:0] BIG_Y = 10'd200;
-  localparam [9:0] BAR_X = 10'd96;   // time bar: 8 px per second left
 
   wire [9:0] rx = pix_x - (game_over ? BIG_X : SC_X);
   wire [9:0] ry = pix_y - (game_over ? BIG_Y : HUD_Y);
@@ -357,17 +363,22 @@ module tt_um_tinydriver (
 
   wire [3:0] gidx  = {drow, 1'b0} + {1'b0, drow} + {2'b00, dcol};   // row*3 + col
   wire       digit = in_s && (dcol != 2'd3) && glyph[4'd14 - gidx];
+  wire _unused_score = &{rx[9:7], ry[9:6], 1'b0};
+`else
+  wire digit = 1'b0;
+`endif
 
-  wire tbar = !game_over && (pix_y >= 10'd20) && (pix_y < 10'd32) &&
-              (pix_x >= BAR_X) && ((pix_x - BAR_X) < {1'b0, secs, 3'b000});
-
-  // Stars: at most one pixel per 8x8 cell of sky, picked by a bit hash
+`ifdef ENABLE_STARS
+  // At most one pixel per 8x8 cell of sky, picked by a scrambled bit hash
   wire [5:0] star_h = pix_x[8:3] ^ {pix_y[4], pix_y[7], pix_y[3],
                                     pix_y[6], pix_y[8], pix_y[5]};
   wire star = (pix_y < HORIZON) && (pix_x[2:0] == 3'd5) &&
               (pix_y[2:0] == 3'd3) && (star_h == 6'd37);
+`else
+  wire star = 1'b0;
+`endif
 
-  wire flash = crash_t[2];   // pylons flash red during a crash
+  wire flash = crashing && fc[2];   // pylons flash red during a crash
 
   always @(posedge clk) begin
     if (~rst_n) begin
@@ -375,8 +386,8 @@ module tt_um_tinydriver (
     end else if (!video_active) begin
       {R, G, B} <= 6'd0;
     end else if (digit) begin
-      {R, G, B} <= !game_over ? 6'b11_11_11                                // score
-                 : fcount[2]  ? {2'd3, 2'd3, 2'd0} : {2'd3, 2'd2, 2'd0};   // pulsing
+      {R, G, B} <= !game_over ? 6'b11_11_11                              // score
+                 : fc[2]      ? {2'd3, 2'd3, 2'd0} : {2'd3, 2'd2, 2'd0}; // pulsing
     end else if (tbar) begin
       {R, G, B} <= (secs < 6'd10) ? {2'd3, 2'd0, 2'd0} : {2'd3, 2'd3, 2'd0};
     end else if (car) begin
@@ -395,7 +406,8 @@ module tt_um_tinydriver (
     end
   end
 
-  wire _unused_ok = &{ena, ui_in[7:5], uio_in,
-                      lfsr[15:8], lfsr[5], rx[9:7], ry[9:6], px_next[10], 1'b0};
+  wire _unused_ok = &{ena, ui_in[7:5], uio_in, px_next[9], drift_prod[2:0],
+                      cprod[2:0], next_dy[9], post_ph[2:0], hcol5[4],
+                      rem_sub[9], 1'b0};
 
 endmodule
