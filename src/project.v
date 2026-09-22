@@ -6,7 +6,7 @@
 `default_nettype none
 
 // comment lines out to remove that feature and its area
-`define ENABLE_SCORE   // score digits, and the final score on the end screen
+// `define ENABLE_SCORE   // score digits, and the final score on the end screen
 `define ENABLE_STARS   // single-pixel stars in the sky
 
 module tt_um_tinydriver (
