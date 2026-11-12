@@ -2,14 +2,14 @@
 `timescale 1ns / 1ps
 
 /* Testbench wrapper: instantiates the project and exposes its pins to the
-   cocotb tests in test.py.  Pass +vcd on the simulator command line
-   (PLUSARGS=+vcd with cocotb) to dump a waveform; the frame tests run for
-   millions of clocks, so dumping is off by default. */
+   cocotb tests in test.py.  The frame tests run for millions of clocks, so
+   waveform dumping is off by default: run `make PLUSARGS=+dump` to write
+   tb.fst (view it with gtkwave or surfer). */
 module tb ();
 
   initial begin
-    if ($test$plusargs("vcd")) begin
-      $dumpfile("tb.vcd");
+    if ($test$plusargs("dump")) begin
+      $dumpfile("tb.fst");
       $dumpvars(0, tb);
     end
   end

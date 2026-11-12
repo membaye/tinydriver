@@ -30,7 +30,7 @@ GL = os.environ.get("GATES", "no") == "yes"
 
 # ----------------------------------------------------------------- helpers
 async def start(dut):
-    cocotb.start_soon(Clock(dut.clk, 39.72, units="ns").start())   # 25.175 MHz
+    cocotb.start_soon(Clock(dut.clk, 39.72, unit="ns").start())   # 25.175 MHz
     dut.ena.value = 1
     dut.ui_in.value = 0
     dut.uio_in.value = 0
@@ -41,7 +41,15 @@ async def start(dut):
 
 
 def uo(dut):
-    return dut.uo_out.value.integer
+    """uo_out as an integer; an undefined (X/Z) bit reads as 0 and is
+    flagged by uo_defined(), so gate-level X propagation is reported
+    rather than crashing the helper."""
+    return int(str(dut.uo_out.value).lower().replace("x", "0").replace("z", "0"), 2)
+
+
+def uo_defined(dut):
+    s = str(dut.uo_out.value).lower()
+    return "x" not in s and "z" not in s
 
 
 def hsync(dut):
@@ -97,9 +105,10 @@ def game(dut):
 @cocotb.test()
 async def test_reset(dut):
     await start(dut)
+    assert uo_defined(dut), "uo_out has undefined bits after reset: %s" % dut.uo_out.value
     assert hsync(dut) == 1 and vsync(dut) == 1, "syncs must idle high"
     assert model.uo_to_rgb(uo(dut)) == model.BLACK, "colour must be black after reset"
-    assert dut.uio_oe.value.integer == 0 and dut.uio_out.value.integer == 0
+    assert int(dut.uio_oe.value) == 0 and int(dut.uio_out.value) == 0
 
 
 @cocotb.test()
@@ -146,7 +155,7 @@ async def test_frame_match(dut):
         for x in range(640):
             await FallingEdge(dut.clk)
             got = model.uo_to_rgb(uo(dut))
-            if got != ref[y][x]:
+            if got != ref[y][x] or not uo_defined(dut):
                 bad += 1
                 if bad <= 10:
                     dut._log.error("pixel (%d,%d): dut %06b model %06b" % (x, y, got, ref[y][x]))
@@ -156,7 +165,7 @@ async def test_frame_match(dut):
 
 async def pad_frame(dut, bits, period=6):
     """Clock `bits` (first bit first, 1 = pressed) into the Pmod lines, then latch."""
-    base = dut.ui_in.value.integer & 0x8F
+    base = int(dut.ui_in.value) & 0x8F
     for b in bits:
         wire = 1 if b else 0                       # active high on the wire
         dut.ui_in.value = base | (wire << 6)
@@ -213,11 +222,11 @@ async def test_divider(dut):
             vga.hc.value = 639
             game(dut).curve.value = cmag
             await tick(dut, 12)                              # load at 640, run 641..650
-            q = line.u_div.q.value.integer
+            q = int(line.u_div.q.value)
             assert q == 16384 // dy, "dy=%d: q=%d expected %d" % (dy, q, 16384 // dy)
             await tick(dut, 16)                              # load |curve| at 656, run 657..666
-            assert line.z_lo.value.integer == (8192 // dy) & 31, "z_lo dy=%d" % dy
-            q = line.u_div.q.value.integer
+            assert int(line.z_lo.value) == (8192 // dy) & 31, "z_lo dy=%d" % dy
+            q = int(line.u_div.q.value)
             assert q == cmag * 1024 // dy, "dy=%d cmag=%d: q=%d" % (dy, cmag, q)
 
 
@@ -240,13 +249,49 @@ async def test_gameplay(dut):
         g.frame(left, right, accel, brake, st)
         gs = game(dut)
         got = dict(
-            odo=gs.odo.value.integer, speed=gs.speed.value.integer,
-            player_x=model.to_signed(gs.player_x.value.integer, 9),
-            curve=model.to_signed(gs.curve.value.integer, 5),
-            lfsr=gs.lfsr.value.integer, secs=gs.secs.value.integer,
-            sec_div=gs.sec_div.value.integer, crash_t=gs.crash_t.value.integer,
-            game_over=bool(gs.game_over.value.integer), score=gs.score.value.integer)
+            odo=int(gs.odo.value), speed=int(gs.speed.value),
+            player_x=model.to_signed(int(gs.player_x.value), 9),
+            curve=model.to_signed(int(gs.curve.value), 5),
+            lfsr=int(gs.lfsr.value), secs=int(gs.secs.value),
+            sec_div=int(gs.sec_div.value), crash_t=int(gs.crash_t.value),
+            game_over=bool(int(gs.game_over.value)), score=int(gs.score.value))
         want = dict(odo=g.odo, speed=g.speed, player_x=g.player_x, curve=g.curve,
                     lfsr=g.lfsr, secs=g.secs, sec_div=g.sec_div, crash_t=g.crash_t,
                     game_over=g.game_over, score=bcd(g.score))
         assert got == want, "frame %d:\n dut   %s\n model %s" % (n, got, want)
+
+
+@cocotb.test(skip=GL)
+async def test_attract(dut):
+    """Power-up and game end both land on the attract screen: the road scrolls,
+    controls are ignored, START is locked out for the 5 s hold, then accepted."""
+    await start(dut)
+    gs = game(dut)
+
+    async def tick_frame(buttons=0):
+        dut.ui_in.value = buttons
+        dut.user_project.u_vga.hc.value = 799
+        dut.user_project.u_vga.vc.value = 479
+        await tick(dut, 2)
+
+    assert int(gs.game_over.value) == 1 and int(gs.secs.value) == 0, "must power up in attract"
+    odo0 = int(gs.odo.value)
+    for _ in range(30):
+        await tick_frame(0b00000101)                     # steer left + throttle: ignored
+    assert int(gs.odo.value) == odo0 + 30 * 24, "attract road must scroll at speed 24"
+    assert int(gs.player_x.value) == 0 and int(gs.score.value) == 0
+    await tick_frame(0x80)                               # START
+    assert int(gs.game_over.value) == 0 and int(gs.secs.value) == 60, "START must begin a game"
+
+    gs.secs.value = 0                                    # jump to the end of the game
+    gs.score.value = 0x123
+    await tick_frame(0)
+    assert int(gs.game_over.value) == 1 and int(gs.secs.value) == 5
+    for _ in range(4 * 60):
+        await tick_frame(0x80)                           # START held during the hold
+    assert int(gs.game_over.value) == 1 and int(gs.score.value) == 0x123, "START must be locked out"
+    for _ in range(90):
+        await tick_frame(0)
+    assert int(gs.game_over.value) == 1, "no auto-restart after the hold"
+    await tick_frame(0x80)
+    assert int(gs.game_over.value) == 0 and int(gs.score.value) == 0, "START after the hold"
