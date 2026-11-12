@@ -1,0 +1,198 @@
+/*
+ * Copyright (c) 2026 Matthew Embaye
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * game_state -- the frame-rate engine.  Everything the chip remembers
+ * between frames lives here, and it all advances on one clock edge per
+ * frame (frame_tick, the first clock of vertical blanking).
+ *
+ *   odo       12  distance travelled, 3 fractional bits
+ *   speed      6  0..63, in 1/8 distance units per frame
+ *   player_x   9  lateral position across the road, two's complement
+ *   curve      5  current bend, two's complement -15..15
+ *   lfsr       8  track generator
+ *   secs       6  seconds left; doubles as the end-screen hold timer
+ *   sec_div    6  counts 60 frames; its low bits are the frame sub-counter
+ *   crash_t    2  seconds of crash hold remaining
+ *   game_over  1
+ *   score     12  three BCD digits (ENABLE_SCORE)
+ *
+ * The rules, in priority order:
+ *   - game over / power-up     -> attract: road scrolls, last score pulses,
+ *                                 START accepted once the 5 s hold has expired
+ *   - time's up                -> attract
+ *   - car outside the road     -> stop, recentre, hold 1-2 s
+ *   - brake / throttle / coast -> speed -2 per frame / +1 per 2 frames / -1 per 8 frames
+ *   - steering  +-(3 + speed[5:4]) per frame, only while moving
+ *   - drift     (|curve| * speed[5:3]) >> 3 toward the outside of the bend,
+ *               so above ~3/4 throttle a sharp bend beats full steering and
+ *               the player has to brake for corners
+ *   - the bend eases 1 unit per 2 frames toward the LFSR's target, which
+ *     changes every 256 distance units; 1 segment in 4 is a straight
+ *
+ * player_x is bounded: |delta| <= 19 per frame and the crash test fires at
+ * |player_x| >= 224, so the 9-bit register can never wrap.
+ *
+ * No multiplier larger than 4x3 bits and no signed arithmetic: signed
+ * comparisons use offset-binary (flip the sign bit, compare unsigned).
+ */
+
+`default_nettype none
+
+module game_state #(
+    parameter ENABLE_SCORE = 1
+) (
+    input  wire        clk,
+    input  wire        rst_n,
+    input  wire        frame_tick,
+    input  wire        btn_left,
+    input  wire        btn_right,
+    input  wire        btn_accel,
+    input  wire        btn_brake,
+    input  wire        btn_start,
+    output reg  [11:0] odo,
+    output reg  [8:0]  player_x,
+    output wire        curve_neg,
+    output wire [3:0]  curve_mag,
+    output reg  [5:0]  secs,
+    output reg         game_over,
+    output wire        crashing,
+    output reg         braking,     // brake button as sampled this frame
+    output wire        fc2,         // ~4 Hz square wave for flashing
+    output reg  [11:0] score
+);
+
+  reg [5:0] speed;
+  reg [4:0] curve;
+  reg [7:0] lfsr;
+  reg [5:0] sec_div;
+  reg [1:0] crash_t;
+
+  // ------------------------------------------------------------ timebase
+  wire       sec_tick = (sec_div == 6'd59);
+  wire [2:0] fc       = sec_div[2:0];
+  assign fc2 = sec_div[2];
+
+  wire [11:0] odo_next = odo + {6'd0, speed};
+
+  // ------------------------------------------------------------- track
+  // Galois LFSR, taps x^8+x^6+x^5+x^4+1, period 255.  Bend magnitude -16 is
+  // excluded so |curve| always fits in four bits.
+  wire [4:0] lfsr_bend    = (lfsr[4:0] == 5'b10000) ? 5'b10001 : lfsr[4:0];
+  wire [4:0] curve_target = (lfsr[7:6] == 2'b00) ? 5'd0 : lfsr_bend;
+  wire [7:0] lfsr_step    = lfsr[0] ? ({1'b0, lfsr[7:1]} ^ 8'hB8)
+                                    : {1'b0, lfsr[7:1]};
+
+  wire [4:0] cv_ob    = {~curve[4], curve[3:0]};          // offset binary
+  wire [4:0] ct_ob    = {~curve_target[4], curve_target[3:0]};
+  wire [5:0] cdiff    = {1'b0, ct_ob} - {1'b0, cv_ob};          // target - curve
+  wire       curve_gt = cdiff[5];                                // negative: curve is above target
+  wire       curve_lt = !cdiff[5] && (cdiff[4:0] != 5'd0);       // positive: curve is below target
+
+  assign curve_neg = curve[4];
+  assign curve_mag = curve[4] ? (4'd0 - curve[3:0]) : curve[3:0];
+
+  // --------------------------------------------------------------- car
+  // |player_x| >= 224  <=>  player_x[8:5] is 0111 (224..255) or 1000 (-256..-225)
+  wire hit = (player_x[8] ^ player_x[7]) & ~(player_x[7] ^ player_x[6])
+                                         & ~(player_x[6] ^ player_x[5]);
+
+  assign crashing = (crash_t != 2'd0);
+  wire moving     = (speed != 6'd0);
+
+  wire [2:0] steer      = 3'd3 + {1'b0, speed[5:4]};           // 3..6
+  wire [6:0] drift_prod = {3'd0, curve_mag} * {4'd0, speed[5:3]};
+  wire [3:0] drift      = drift_prod[6:3];                      // 0..13
+
+  wire       steer_on = (btn_left ^ btn_right) & moving;
+  wire [5:0] steer_s  = !steer_on ? 6'd0
+                      : btn_right ? {3'd0, steer}
+                                  : (6'd0 - {3'd0, steer});
+  wire [5:0] drift_s  = curve_neg ? {2'd0, drift} : (6'd0 - {2'd0, drift});
+  wire [5:0] delta    = steer_s + drift_s;                      // -19..19
+  wire [8:0] px_next  = player_x + {{3{delta[5]}}, delta};
+
+  // ------------------------------------------------------------- score
+  wire [11:0] score_inc =
+      (score[3:0]  != 4'd9) ? {score[11:4], score[3:0] + 4'd1} :
+      (score[7:4]  != 4'd9) ? {score[11:8], score[7:4] + 4'd1, 4'd0} :
+      (score[11:8] != 4'd9) ? {score[11:8] + 4'd1, 8'd0} : 12'h999;
+
+  // -------------------------------------------------------- frame update
+  // Attract mode is the game-over state: the road keeps scrolling at
+  // ATTRACT_SPEED with the car centred and the last score pulsing.  START is
+  // accepted once the 5 s hold has run out.  The chip powers up in it.
+  localparam [5:0] ATTRACT_SPEED = 6'd24;
+
+  wire secs_zero = (secs == 6'd0);
+  wire playing   = !game_over && !secs_zero;
+
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      odo       <= 12'd0;
+      speed     <= ATTRACT_SPEED;
+      player_x  <= 9'd0;
+      curve     <= 5'd0;
+      lfsr      <= 8'hE1;
+      secs      <= 6'd0;
+      sec_div   <= 6'd0;
+      crash_t   <= 2'd0;
+      game_over <= 1'b1;
+      braking   <= 1'b0;
+      score     <= 12'd0;
+    end else if (frame_tick) begin
+      braking <= btn_brake;
+      sec_div <= sec_tick ? 6'd0 : sec_div + 6'd1;
+      if (sec_tick && !secs_zero) secs <= secs - 6'd1;
+
+      // The road advances in every state, so the track keeps moving on the
+      // attract screen.  The LFSR never resets, so every game is different.
+      odo <= odo_next;
+      if (odo_next[11] != odo[11]) lfsr <= lfsr_step;                            // new segment
+      if ((ENABLE_SCORE != 0) && playing && (odo_next[9] != odo[9])) score <= score_inc;  // +1 per 64 units
+      if (!fc[0]) begin
+        if (curve_lt)      curve <= curve + 5'd1;
+        else if (curve_gt) curve <= curve - 5'd1;
+      end
+
+      if (game_over) begin
+        if (secs_zero && btn_start) begin           // new game
+          speed     <= 6'd0;
+          player_x  <= 9'd0;
+          secs      <= 6'd60;
+          sec_div   <= 6'd0;
+          game_over <= 1'b0;
+          score     <= 12'd0;
+        end
+
+      end else if (secs_zero) begin                 // time's up: attract, START locked out 5 s
+        game_over <= 1'b1;
+        speed     <= ATTRACT_SPEED;
+        player_x  <= 9'd0;
+        crash_t   <= 2'd0;
+        secs      <= 6'd5;
+        sec_div   <= 6'd0;
+
+      end else if (hit) begin                       // playing: crash
+        speed    <= 6'd0;
+        player_x <= 9'd0;
+        crash_t  <= 2'd2;
+
+      end else begin                                // playing
+        player_x <= px_next;
+        if (crashing) begin
+          if (sec_tick) crash_t <= crash_t - 2'd1;
+        end else if (btn_brake) begin
+          speed <= (speed > 6'd2) ? speed - 6'd2 : 6'd0;
+        end else if (btn_accel) begin
+          if (fc[0] && (speed != 6'd63)) speed <= speed + 6'd1;
+        end else if ((fc == 3'd0) && moving) begin
+          speed <= speed - 6'd1;
+        end
+      end
+    end
+  end
+
+  wire _unused_ok = &{drift_prod[2:0], 1'b0};
+
+endmodule

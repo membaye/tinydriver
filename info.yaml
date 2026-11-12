@@ -1,14 +1,14 @@
 # Tiny Tapeout project information
 project:
-  title:        "Tiny Driver"      # Project title
-  author:       "Matthew Embaye"      # Your name
-  discord:      "membaye"      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "Inspired by the 1976 arcade game, a third person VGA racing game"      # One line description of what your project does
-  language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
-  clock_hz:     25175000       # Clock frequency in Hz (or 0 if not applicable)
+  title:        "Tiny Driver"
+  author:       "Matthew Embaye"
+  discord:      "membaye"
+  description:  "Pseudo-3D night-driving game with VGA output, Gamepad Pmod support and a Waterloo goose in the sky"
+  language:     "Verilog"
+  clock_hz:     25175000
 
   # How many tiles your design occupies? A single tile is about 340x160 uM.
-  tiles: "1x1"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 3x4 or 4x4
+  tiles: "1x1"
 
   # Your top module name must start with "tt_um_". Make it unique by including your github username:
   top_module:  "tt_um_tinydriver"
@@ -27,18 +27,19 @@ project:
     - "renderer.v"
     - "car_sprite.v"
     - "score_digits.v"
+    - "goose_sprite.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
   # Inputs
-  ui[0]: "LEFT"
-  ui[1]: "RIGHT"
-  ui[2]: "ACCEL"
+  ui[0]: "STEER_L"
+  ui[1]: "STEER_R"
+  ui[2]: "THROTTLE"
   ui[3]: "BRAKE"
-  ui[4]: "GAMEPAD_LATCH"
-  ui[5]: "GAMEPAD_CLK"
-  ui[6]: "GAMEPAD_DATA"
+  ui[4]: "PMOD_LATCH"
+  ui[5]: "PMOD_CLK"
+  ui[6]: "PMOD_DATA"
   ui[7]: "START"
 
   # Outputs
