@@ -18,12 +18,21 @@ White-box tests (RTL only; they poke internal registers to skip ahead):
 """
 import os
 import random
+import sys
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 
-import model
+# model.py lives next to this file; make that importable however the
+# simulator was launched.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+if not os.path.isfile(os.path.join(_HERE, "model.py")):
+    raise ImportError("test/model.py is missing: it is the reference model these "
+                      "tests compare against.  Commit it alongside test.py.")
+import model  # noqa: E402
 
 GL = os.environ.get("GATES", "no") == "yes"
 
@@ -37,6 +46,10 @@ async def start(dut):
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 10)
     dut.rst_n.value = 1
+    # rst_n is registered on chip in a three-stage chain (see the top level),
+    # so the blocks leave reset 1-3 clocks after the pin.  Let it finish
+    # before the white-box tests start poking internal registers.
+    await ClockCycles(dut.clk, 3)
     await FallingEdge(dut.clk)
 
 
