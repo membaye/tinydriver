@@ -1,0 +1,198 @@
+/*
+ * Copyright (c) 2026 Matthew Embaye
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * tt_um_tinydriver -- top level.
+ *
+ * Tiny Driver: a pseudo-3D night-driving game on one GF180 tile, driving a
+ * VGA monitor through the TinyVGA Pmod.  No framebuffer: every pixel is
+ * derived from ~70 bits of game state the moment the monitor asks for it.
+ *
+ * The design is a single 25.175 MHz clock domain organised as three groups
+ * of logic that update at three rates:
+ *
+ *   game_state   once per frame   (vertical blanking,  ~36 000 idle clocks)
+ *   line_engine  once per line    (horizontal blanking,    160 idle clocks)
+ *   renderer     every clock      (visible region, comparisons only)
+ *
+ * Data flows strictly downward (frame -> line -> pixel); there is no
+ * feedback, no handshaking and no second clock.
+ *
+ * Pin map (TinyVGA Pmod on uo_out, Tiny Tapeout Gamepad Pmod on ui_in[6:4]):
+ *
+ *   ui_in[0] STEER_L   ui_in[4] PMOD_LATCH   uo_out[0] R1   uo_out[4] R0
+ *   ui_in[1] STEER_R   ui_in[5] PMOD_CLK     uo_out[1] G1   uo_out[5] G0
+ *   ui_in[2] THROTTLE  ui_in[6] PMOD_DATA    uo_out[2] B1   uo_out[6] B0
+ *   ui_in[3] BRAKE     ui_in[7] START        uo_out[3] VSYNC uo_out[7] HSYNC
+ *
+ * Reset is synchronous and active low.  Registers that hold game or control
+ * state are reset; pure datapath registers that are always loaded before
+ * they are read are not (see each module header), which saves one gate per
+ * flip-flop on a tile where every gate counts.
+ *
+ * rst_n is registered on chip before it is used, as a three-stage chain
+ * with one tap per group of blocks (the game group has two taps).  The pin arrives late (the flow assumes
+ * 20% of the clock period of external delay) and fans out to ~120
+ * flip-flops; three smaller trees that start at flip-flops keep reset off
+ * the critical path.  The groups enter and leave reset 1, 2 and 3 clocks
+ * after the pin; nothing depends on that order, because the game only
+ * moves on frame_tick, hundreds of thousands of clocks later.
+ */
+
+`default_nettype none
+
+module tt_um_tinydriver (
+    input  wire [7:0] ui_in,    // dedicated inputs
+    output wire [7:0] uo_out,   // dedicated outputs
+    input  wire [7:0] uio_in,   // bidirectional: unused
+    output wire [7:0] uio_out,  // bidirectional: unused, driven 0
+    output wire [7:0] uio_oe,   // bidirectional: all inputs
+    input  wire       ena,      // 1 while the design is selected (unused)
+    input  wire       clk,      // 25.175 MHz
+    input  wire       rst_n     // synchronous reset, active low
+);
+
+  // Feature switches: set one to 0 to remove that feature and its logic if
+  // the tile is short of area.  Everything else is unaffected.
+  localparam ENABLE_SCORE = 1;
+  localparam ENABLE_STARS = 1;   // night-time stars
+
+  assign uio_out = 8'd0;
+  assign uio_oe  = 8'd0;
+
+  // ----------------------------------------------------------------- reset
+  // A chain, not three parallel copies: identical parallel flip-flops would
+  // be merged back into one by synthesis, with the whole fan-out.
+  reg rst_t_n;   // video timing, line engine, renderer           (~34 flip-flops)
+  reg rst_g_n;   // game control state and frame strobe           (~37)
+  reg rst_gb;    // game odo, lfsr, score -- active high          (~32)
+  reg rst_c_n;   // controls and gamepad receiver                 (~20)
+
+  // rst_gb is the inverse of rst_g_n on exactly the same clocks: a second
+  // copy that synthesis cannot merge with the first, because its input is
+  // inverted.
+  always @(posedge clk) begin
+    rst_t_n <= rst_n;
+    rst_g_n <= rst_t_n;
+    rst_gb  <= ~rst_t_n;
+    rst_c_n <= rst_g_n;
+  end
+
+  // ---------------------------------------------------------------- timing
+  wire [9:0] pix_x, pix_y, pix_x_next;
+  wire       hsync, vsync, active;
+
+  vga_timing u_vga (
+      .clk    (clk),
+      .rst_n  (rst_t_n),
+      .hc     (pix_x),
+      .vc     (pix_y),
+      .hsync  (hsync),
+      .vsync  (vsync),
+      .active (active),
+      .hc_next(pix_x_next)
+  );
+
+  // First clock of vertical blanking (480, 0): the whole game advances here.
+  // Decoded one clock early, at (479, 799), and registered: it enables ~70
+  // flip-flops, and that fan-out tree should start at a flip-flop rather
+  // than at a 20-bit compare.
+  reg frame_tick;
+  always @(posedge clk) begin
+    if (!rst_g_n) frame_tick <= 1'b0;
+    else        frame_tick <= (pix_y == 10'd479) && (pix_x == 10'd799);
+  end
+
+  // -------------------------------------------------------------- controls
+  wire btn_left, btn_right, btn_accel, btn_brake, btn_start;
+
+  controls u_ctl (
+      .clk      (clk),
+      .rst_n    (rst_c_n),
+      .ui_in    (ui_in),
+      .btn_left (btn_left),
+      .btn_right(btn_right),
+      .btn_accel(btn_accel),
+      .btn_brake(btn_brake),
+      .btn_start(btn_start)
+  );
+
+  // ------------------------------------------------------------ frame path
+  wire [11:0] odo;
+  wire [8:0]  player_x;
+  wire        curve_neg;
+  wire [3:0]  curve_mag;
+  wire [5:0]  secs;
+  wire        game_over, crashing, fc2;
+  wire [11:0] score;
+
+  game_state #(
+      .ENABLE_SCORE(ENABLE_SCORE)
+  ) u_game (
+      .clk       (clk),
+      .rst_n     (rst_g_n),
+      .rst_b     (rst_gb),
+      .frame_tick(frame_tick),
+      .btn_left  (btn_left),
+      .btn_right (btn_right),
+      .btn_accel (btn_accel),
+      .btn_brake (btn_brake),
+      .btn_start (btn_start),
+      .odo       (odo),
+      .player_x  (player_x),
+      .curve_neg (curve_neg),
+      .curve_mag (curve_mag),
+      .secs      (secs),
+      .game_over (game_over),
+      .crashing  (crashing),
+      .fc2       (fc2),
+      .score     (score)
+  );
+
+  // ------------------------------------------------------------- line path
+  wire [11:0] rc;
+  wire        band_l;
+
+  line_engine u_line (
+      .clk      (clk),
+      .rst_n    (rst_t_n),
+      .pix_x    (pix_x),
+      .pix_x_next(pix_x_next),
+      .pix_y    (pix_y),
+      .player_x (player_x),
+      .curve_neg(curve_neg),
+      .curve_mag(curve_mag),
+      .odo_phase(odo[7:3]),
+      .rc       (rc),
+      .band_l   (band_l)
+  );
+
+  // ------------------------------------------------------------ pixel path
+  wire [5:0] rgb;   // {R1,R0,G1,G0,B1,B0}
+
+  renderer #(
+      .ENABLE_SCORE(ENABLE_SCORE),
+      .ENABLE_STARS(ENABLE_STARS)
+  ) u_px (
+      .clk       (clk),
+      .rst_n     (rst_t_n),
+      .pix_x     (pix_x),
+      .pix_y     (pix_y),
+      .active    (active),
+      .rc        (rc),
+      .band_l    (band_l),
+      .game_over(game_over),
+      .crashing (crashing),
+      .braking  (btn_brake),   // tail lights follow the (synchronised) brake button directly
+      .fc2      (fc2),
+      .secs     (secs),
+      .score    (score),
+      .rgb      (rgb)
+  );
+
+  // TinyVGA Pmod order: {hsync, B0, G0, R0, vsync, B1, G1, R1}
+  assign uo_out = {hsync, rgb[0], rgb[2], rgb[4], vsync, rgb[1], rgb[3], rgb[5]};
+
+  wire _unused_ok = &{ena, uio_in, odo[11:8], odo[2:0], 1'b0};
+
+endmodule
