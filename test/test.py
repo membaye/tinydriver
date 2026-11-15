@@ -123,7 +123,9 @@ async def test_reset(dut):
     # The top row is sky; after reset the game is on the attract screen, which is night.
     want = model.pixel(model.Game(), {}, 0, 0)
     assert model.uo_to_rgb(uo(dut)) == want, "top row after reset must be the night sky"
-    assert int(dut.uio_oe.value) == 0 and int(dut.uio_out.value) == 0
+    # uio[7] is the audio output; it is silent on the attract screen.
+    assert int(dut.uio_oe.value) == 0x80, "only uio[7] (audio) is an output"
+    assert int(dut.uio_out.value) == 0, "audio must be silent after reset"
 
 
 @cocotb.test()
@@ -269,10 +271,11 @@ async def test_gameplay(dut):
             curve=model.to_signed(int(gs.curve.value), 5),
             lfsr=int(gs.lfsr.value), secs=int(gs.secs.value),
             sec_div=int(gs.sec_div.value), crash_t=int(gs.crash_t.value),
-            game_over=bool(int(gs.game_over.value)), score=int(gs.score.value))
+            game_over=bool(int(gs.game_over.value)), score=int(gs.score.value),
+            chirp_t=int(dut.user_project.u_aud.chirp_t.value))
         want = dict(odo=g.odo, speed=g.speed, player_x=g.player_x, curve=g.curve,
                     lfsr=g.lfsr, secs=g.secs, sec_div=g.sec_div, crash_t=g.crash_t,
-                    game_over=g.game_over, score=bcd(g.score))
+                    game_over=g.game_over, score=bcd(g.score), chirp_t=g.chirp_t)
         assert got == want, "frame %d:\n dut   %s\n model %s" % (n, got, want)
 
 
@@ -310,3 +313,77 @@ async def test_attract(dut):
     assert int(gs.game_over.value) == 1, "no auto-restart after the hold"
     await tick_frame(0x80)
     assert int(gs.game_over.value) == 0 and int(gs.score.value) == 0, "START after the hold"
+
+
+@cocotb.test(skip=GL)
+async def test_audio(dut):
+    """Put the game in each sound state and compare the audio pin with the
+    model on lines spread through one frame (no frame tick in between)."""
+    await start(dut)
+    gs, aud = game(dut), dut.user_project.u_aud
+    cases = [
+        ("quiet, slow", dict(speed=8,  secs=30, sec_div=20)),
+        ("quiet, fast", dict(speed=56, secs=30, sec_div=20)),
+        ("beep",       dict(speed=40, secs=7,  sec_div=3)),
+        ("no beep",    dict(speed=40, secs=7,  sec_div=30)),
+        ("chirp low",  dict(speed=0,  secs=60, sec_div=1, chirp_t=6)),
+        ("chirp high", dict(speed=0,  secs=60, sec_div=5, chirp_t=2)),
+        ("crash",      dict(speed=0,  secs=40, sec_div=37, crash_t=2)),
+        ("attract",    dict(speed=24, secs=3,  sec_div=37, game_over=True)),
+    ]
+    for name, st in cases:
+        g = model.Game()
+        g.game_over = False
+        for k, v in st.items():
+            setattr(g, k, v)
+        await wait_for_frame_start(dut)
+        gs.speed.value, gs.secs.value, gs.sec_div.value = g.speed, g.secs, g.sec_div
+        gs.crash_t.value, gs.game_over.value = g.crash_t, int(g.game_over)
+        aud.chirp_t.value = g.chirp_t
+        await tick(dut, 400)                                 # mid-line 0
+        bad = []
+        for y in range(470):
+            got = (int(dut.uio_out.value) >> 7) & 1
+            if got != model.audio(g, y):
+                bad.append(y)
+            await tick(dut, 800)
+        assert not bad, "%s: audio differs from the model on lines %s" % (name, bad[:10])
+
+
+@cocotb.test(skip=GL)
+async def test_extension(dut):
+    """Time extensions and the curve ramp: start just below 100, 200, 800 and
+    999 points at full speed and run model and RTL in lockstep across the
+    boundary, comparing every state register each frame."""
+    await start(dut)
+    gs, aud = game(dut), dut.user_project.u_aud
+    rnd = random.Random(7)
+    for score0, lfsr0 in ((97, 0xD7), (197, 0x5B), (797, 0xC9), (997, 0x6E)):
+        g = model.Game()
+        g.game_over, g.secs, g.sec_div, g.speed = False, 20, 10, 63
+        g.score, g.odo, g.lfsr, g.curve, g.player_x = score0, 0, lfsr0, 0, 0
+        gs.game_over.value, gs.secs.value, gs.sec_div.value, gs.speed.value = 0, 20, 10, 63
+        gs.score.value, gs.odo.value, gs.lfsr.value = bcd(score0), 0, lfsr0
+        gs.curve.value, gs.player_x.value, gs.crash_t.value = 0, 0, 0
+        aud.chirp_t.value = 0
+        await tick(dut, 2)
+        exts = 0
+        for n in range(120):
+            steer = rnd.choice((0, 0, 1, 2))
+            left, right = int(steer == 1), int(steer == 2)
+            dut.ui_in.value = (1 << 2) | (right << 1) | left
+            dut.user_project.u_vga.hc.value = 799
+            dut.user_project.u_vga.vc.value = 479
+            await tick(dut, 2)
+            before = g.secs
+            g.frame(left, right, 1, 0, 0)
+            exts += g.secs > before
+            got = dict(secs=int(gs.secs.value), score=int(gs.score.value),
+                       curve=model.to_signed(int(gs.curve.value), 5), lfsr=int(gs.lfsr.value),
+                       speed=int(gs.speed.value), crash_t=int(gs.crash_t.value),
+                       chirp_t=int(aud.chirp_t.value))
+            want = dict(secs=g.secs, score=bcd(g.score), curve=g.curve, lfsr=g.lfsr,
+                        speed=g.speed, crash_t=g.crash_t, chirp_t=g.chirp_t)
+            assert got == want, "start %d, frame %d:\n dut   %s\n model %s" % (score0, n, got, want)
+        # 197 -> 200 and 797 -> 800 extend once; 97 -> 100 and 997 never do
+        assert exts == (1 if score0 in (197, 797) else 0), "start %d: %d extensions" % (score0, exts)

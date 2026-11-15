@@ -27,8 +27,12 @@
  *   - drift     (|curve| * speed[5:3]) >> 3 toward the outside of the bend,
  *               so above ~3/4 throttle a sharp bend beats full steering and
  *               the player has to brake for corners
- *   - the bend eases 1 unit per 2 frames toward the LFSR's target, which
- *     changes every 256 distance units; 1 segment in 4 is a straight
+ *   - the bend eases 1 unit per 4 frames toward the LFSR's target, which
+ *     changes every 256 distance units; 1 segment in 4 is a straight.  The
+ *     target's sharpness grows with distance: a quarter below 100 points,
+ *     a half below 200, full from 200 on (arithmetic shifts)
+ *   - time extension: +20 s each time the score passes an even hundred
+ *     (200, 400, 600, 800); it and a new game raise `chirp` for the audio
  *
  * player_x is bounded: |delta| <= 19 per frame and the crash test fires at
  * |player_x| >= 224, so the 9-bit register can never wrap.
@@ -46,6 +50,7 @@ module game_state #(
     input  wire        rst_n,       // reset for the control state
     input  wire        rst_b,       // active high, same timing: reset for odo, lfsr, score
     input  wire        frame_tick,
+    input  wire        frame_tick_b, // a second copy of frame_tick, for odo, lfsr and score
     input  wire        btn_left,
     input  wire        btn_right,
     input  wire        btn_accel,
@@ -59,13 +64,14 @@ module game_state #(
     output reg         game_over,
     output wire        crashing,
     output wire        fc2,         // ~4 Hz square wave for flashing
-    output reg  [11:0] score
+    output reg  [11:0] score,
+    output reg  [5:0]  sec_div,     // frame counter within the second, for the audio
+    output wire        chirp        // a new game or a time extension, valid on frame_tick
 );
 
   reg [5:0] speed;
   reg [4:0] curve;
   reg [7:0] lfsr;
-  reg [5:0] sec_div;
   reg [1:0] crash_t;
 
   // ------------------------------------------------------------ timebase
@@ -75,22 +81,27 @@ module game_state #(
 
   wire [11:0] odo_next = odo + {6'd0, speed};
 
-  // Whether this frame's step crosses a segment (bit 11) or score (bit 9)
-  // boundary.  Registered every clock for the same reason as drift below:
+  // Whether this frame's step crosses a segment (bit 11, every 256 distance
+  // units) or score (bit 9, every 64 units) boundary.  Registered every clock for the same reason as drift below:
   // odo and speed only change on frame_tick, so the copy is always current
   // when it is used, and the 12-bit add no longer feeds the LFSR and BCD
   // score enables in the same clock.
   reg seg_cross, score_cross;
   always @(posedge clk) begin                                   // datapath only: no reset needed
-    seg_cross   <= odo_next[11] ^ odo[11];
+    seg_cross   <= odo_next[11] ^ odo[11];                        // every 256 units
     score_cross <= odo_next[9]  ^ odo[9];
   end
 
   // ------------------------------------------------------------- track
-  // Galois LFSR, taps x^8+x^6+x^5+x^4+1, period 255.  Bend magnitude -16 is
-  // excluded so |curve| always fits in four bits.
-  wire [4:0] lfsr_bend    = (lfsr[4:0] == 5'b10000) ? 5'b10001 : lfsr[4:0];
-  wire [4:0] curve_target = (lfsr[7:6] == 2'b00) ? 5'd0 : lfsr_bend;
+  // Galois LFSR, taps x^8+x^6+x^5+x^4+1, period 255.  Bend -16 is excluded
+  // so |curve| always fits in four bits.  The bend is scaled by the hundreds
+  // digit of the score so the road gets harder as you go: an arithmetic
+  // shift right by 2 below 100 points (-4..3), by 1 below 200 (-8..7), none
+  // from 200 on (-15..15).  Constant shifts are wiring: the ramp is a mux.
+  wire [4:0] bend_full    = (lfsr[4:0] == 5'b10000) ? 5'b10001 : lfsr[4:0];
+  wire [4:0] bend         = (score[11:8] == 4'd0) ? {{2{bend_full[4]}}, bend_full[4:2]} :
+                            (score[11:8] == 4'd1) ? {bend_full[4], bend_full[4:1]} : bend_full;
+  wire [4:0] curve_target = (lfsr[7:6] == 2'b00) ? 5'd0 : bend;
   wire [7:0] lfsr_step    = lfsr[0] ? ({1'b0, lfsr[7:1]} ^ 8'hB8)
                                     : {1'b0, lfsr[7:1]};
 
@@ -145,6 +156,18 @@ module game_state #(
 
   wire secs_zero = (secs == 6'd0);
   wire playing   = !game_over && !secs_zero;
+  wire new_game  = game_over && secs_zero && btn_start;
+
+  // Time extension: the score is about to pass an even hundred (199 -> 200,
+  // 399, 599, 799): x99 with an odd hundreds digit, not 999.
+  wire ext = (ENABLE_SCORE != 0) && playing && score_cross
+          && (score[7:0] == 8'h99) && score[8] && (score[11:8] != 4'h9);
+  // +20, or +19 when the second also ticks: one adder.  No cap is needed:
+  // 200 points take at least 27 s even at top speed, so secs is at most 33
+  // at the first extension and never more than 53 after any of them.
+  wire [5:0] secs_ext = secs + {3'b010, !sec_tick, sec_tick, sec_tick};
+
+  assign chirp = new_game | ext;
 
   always @(posedge clk) begin
     if (!rst_n) begin
@@ -157,26 +180,21 @@ module game_state #(
       game_over <= 1'b1;
     end else if (frame_tick) begin
       sec_div <= sec_tick ? 6'd0 : sec_div + 6'd1;
-      if (sec_tick && !secs_zero) secs <= secs - 6'd1;
+      if (ext)                         secs <= secs_ext;
+      else if (sec_tick && !secs_zero) secs <= secs - 6'd1;
 
-      // The road advances in every state, so the track keeps moving on the
-      // attract screen.  The LFSR never resets, so every game is different.
-      odo <= odo_next;
-      if (seg_cross) lfsr <= lfsr_step;                                          // new segment
-      if ((ENABLE_SCORE != 0) && playing && score_cross) score <= score_inc;      // +1 per 64 units
-      if (!fc[0]) begin
+      if (fc[1:0] == 2'b00) begin                   // the bend eases 1 unit per 4 frames
         if (curve_lt)      curve <= curve + 5'd1;
         else if (curve_gt) curve <= curve - 5'd1;
       end
 
       if (game_over) begin
-        if (secs_zero && btn_start) begin           // new game
+        if (new_game) begin                         // new game
           speed     <= 6'd0;
           player_x  <= 9'd0;
           secs      <= 6'd60;
           sec_div   <= 6'd0;
           game_over <= 1'b0;
-          score     <= 12'd0;
         end
 
       end else if (secs_zero) begin                 // time's up: attract, START locked out 5 s
@@ -205,15 +223,26 @@ module game_state #(
         end
       end
     end
+  end
 
-    // odo, lfsr and score take their reset from a second copy of the reset
-    // (rst_b, asserted on exactly the same clocks as !rst_n), so that each
-    // copy drives about half of this block's flip-flops.  Being last in the
-    // block, this assignment wins whenever reset is held.
+  // odo, lfsr and score have their own block, their own copy of the reset
+  // (rst_b, asserted on exactly the same clocks as !rst_n) and their own copy
+  // of the frame strobe (frame_tick_b, high on the same clocks as frame_tick).
+  // The first CI run of the colour build showed why: while they shared the
+  // block above, rst_n gated their updates too, so it fanned out to every
+  // flip-flop here and the resizer chained five delay-cell buffers onto it.
+  always @(posedge clk) begin
     if (rst_b) begin
       odo   <= 12'd0;
       lfsr  <= 8'hE1;
       score <= 12'd0;
+    end else if (frame_tick_b) begin
+      // The road advances in every state, so the track keeps moving on the
+      // attract screen.  The LFSR never resets, so every game is different.
+      odo <= odo_next;
+      if (seg_cross) lfsr <= lfsr_step;                                          // new segment
+      if (new_game)                                          score <= 12'd0;
+      else if ((ENABLE_SCORE != 0) && playing && score_cross) score <= score_inc;  // +1 per 64 units
     end
   end
 

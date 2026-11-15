@@ -37,6 +37,9 @@ assert all(len(r) == 24 and r == r[::-1] for r in CAR)
 # UW on the black plate (x 304..335, y 416..431), yellow, in 2 x 2 px font
 # pixels: 20 x 12 px at (310, 418), so it is centred on the car.
 UW_X0, UW_Y0 = 310, 418
+PLATE_X0, PLATE_X1 = 302, 338       # the plate: car cells 10..13 plus a 2 px rim each side, rows 4..5
+SUN_X0, SUN_Y0 = 448, 32            # sun / moon: 4 x 4 cells of 8 px, corners cut
+SUN_COLOUR = [(3, 3, 0), (3, 2, 0), (3, 1, 0), (2, 2, 2)]   # day, golden hour, dusk, night (the moon)
 UW_FONT = ["#..#.#...#", "#..#.#...#", "#..#.#...#", "#..#.#.#.#", "#..#.#.#.#", "####..#.#."]   # U, gap, W
 
 def rgb6(r, g, b):
@@ -46,8 +49,16 @@ def rgb6(r, g, b):
 
 ROAD_Y0 = HORIZON + DY_MIN          # first road row (184); 160..183 is the far field
 
-# Time of day comes from the game clock: day (secs >= 45), golden hour (>= 30),
-# dusk (>= 15), night (< 15).  The attract screen (secs 5..0) is night.
+# Handling.  These are the chip's values; a playtest script can override them to
+# try a change by feel before it goes into the RTL.
+SEGMENT_UNITS = 256                 # distance per bend: a new target each time odo bit 11 toggles
+CURVE_EASE_FRAMES = 4               # the bend moves 1 unit toward its target every 4 frames
+TOP_SPEED = 63
+
+# Time of day follows the time extensions, a tribute to Night Driver: you
+# drive until it is night.  Day below 200 points, golden hour after the first
+# extension (200), dusk after the second (400), night from the third (600).
+# The attract screen is night.
 #              sky y<64     sky 64..127   sky 128..159  far field    grass dark   grass light
 PALETTE = [
     dict(sky0=(0, 1, 2), sky1=(1, 2, 3), sky2=(2, 3, 3), far=(0, 1, 0), g0=(0, 2, 0), g1=(0, 3, 0)),   # day
@@ -58,8 +69,8 @@ PALETTE = [
 ROAD, KERB_R = rgb6(1, 1, 1), rgb6(3, 0, 0)
 
 
-def phase_of(secs):
-    return 0 if secs >= 45 else 1 if secs >= 30 else 2 if secs >= 15 else 3
+def phase_of(g):
+    return 3 if g.game_over else min(g.score // 200, 3)
 
 
 FONT = {
@@ -98,6 +109,7 @@ class Game:
         self.game_over = True
         self.braking = False
         self.score = 0          # as an integer 0..999 (BCD in hardware)
+        self.chirp_t = 0        # frames of chirp left (new game, time extension)
 
     # --- helpers -----------------------------------------------------------
     @property
@@ -123,10 +135,21 @@ class Game:
         return v
 
     def curve_target(self):
+        """The bend the road eases toward.  lfsr[7:6] == 0 is a straight;
+        otherwise lfsr[4:0] is the bend (-15..15, -16 excluded), scaled down
+        early in a run by an arithmetic shift (floor): >> 2 below 100 points,
+        >> 1 below 200, full from 200 on."""
+        if (self.lfsr >> 6) == 0:
+            return 0
         bend = to_signed(self.lfsr & 0x1F, 5)
         if bend == -16:
             bend = -15
-        return 0 if (self.lfsr >> 6) == 0 else bend
+        hundreds = self.score // 100
+        if hundreds == 0:
+            bend >>= 2
+        elif hundreds == 1:
+            bend >>= 1
+        return bend
 
     def hit(self):
         return self.player_x >= 224 or self.player_x <= -225
@@ -145,17 +168,31 @@ class Game:
         tgt = self.curve_target()
         cneg, cmag = self.curve_neg, self.curve_mag     # drift uses the pre-frame bend
         odo_next = (self.odo + self.speed) & 0xFFF
+        score_cross = ((odo_next >> 9) & 1) != ((self.odo >> 9) & 1)
+
+        # Time extension: +20 s each time the score passes an even hundred
+        # (199 -> 200, 399, 599, 799 -> 800).  It plays the chirp, as a new game
+        # does.  secs never passes 53 in play (200 points take >= 27 s), so
+        # 6 bits need no cap.
+        ext = (self.enable_score and playing and score_cross and
+               self.score % 100 == 99 and (self.score // 100) % 2 == 1 and self.score // 100 != 9)
+        new_game = self.game_over and secs_zero and bool(start)
+        if new_game or ext:
+            self.chirp_t = 7
+        elif self.chirp_t:
+            self.chirp_t -= 1
 
         self.sec_div = 0 if sec_tick else self.sec_div + 1
-        if sec_tick and not secs_zero:
-            self.secs -= 1
+        secs_dec = self.secs - 1 if (sec_tick and not secs_zero) else self.secs
+        self.secs = (secs_dec + 20) & 63 if ext else secs_dec
 
         # the road advances in every state
-        if ((odo_next >> 11) & 1) != ((self.odo >> 11) & 1):
-            self.lfsr = self.lfsr_next()
-        if self.enable_score and playing and ((odo_next >> 9) & 1) != ((self.odo >> 9) & 1):
+        seg_len = SEGMENT_UNITS * 8                     # odo has 3 fractional bits
+        if (self.odo + self.speed) // seg_len != self.odo // seg_len:
+            self.lfsr = self.lfsr_next()                # new segment
+        if self.enable_score and playing and score_cross:
             self.score = min(self.score + 1, 999)
-        if (fc & 1) == 0:
+        if fc % CURVE_EASE_FRAMES == 0:
             if self.curve < tgt:
                 self.curve += 1
             elif self.curve > tgt:
@@ -190,13 +227,16 @@ class Game:
             delta += steer if right else -steer
         delta += drift if cneg else -drift
         px_next = self.player_x + delta
-        assert -256 <= px_next <= 255
 
         if self.hit():
             self.speed = 0
             self.player_x = 0
             self.crash_t = 2
         else:
+            # Not crashed: |player_x| <= 223 and |delta| <= 19, so the 9-bit
+            # register cannot wrap.  (On a crash frame px_next can overflow,
+            # but it is discarded, in the RTL as here.)
+            assert -256 <= px_next <= 255
             self.player_x = px_next
             if crashing:
                 if sec_tick:
@@ -204,7 +244,7 @@ class Game:
             elif brake:
                 self.speed = self.speed - 2 if self.speed > 2 else 0
             elif accel:
-                if (fc & 1) and self.speed != 63:
+                if (fc & 1) and self.speed < TOP_SPEED:
                     self.speed += 1
             elif fc == 0 and moving:
                 self.speed -= 1
@@ -236,8 +276,8 @@ def star_at(x, y):
 
 def pixel(g, rows, x, y):
     """Colour of one pixel, from the spec: first match wins."""
-    P = PALETTE[phase_of(g.secs)]
-    night = phase_of(g.secs) == 3
+    P = PALETTE[phase_of(g)]
+    night = phase_of(g) == 3
     # score
     if g.enable_score and SC_X0 <= x < SC_X0 + 48 and SC_Y0 <= y < SC_Y0 + 20:
         cx, cy = x - SC_X0, y - SC_Y0
@@ -254,7 +294,7 @@ def pixel(g, rows, x, y):
     # car
     if CAR_X0 <= x < CAR_X0 + 24 * CAR_CELL and CAR_Y0 <= y < CAR_Y0 + 8 * CAR_CELL:
         row, col = (y - CAR_Y0) // CAR_CELL, (x - CAR_X0) // CAR_CELL
-        if row in (4, 5) and 10 <= col <= 13:                      # the number plate
+        if row in (4, 5) and PLATE_X0 <= x < PLATE_X1:             # the number plate
             letter = (UW_X0 <= x < UW_X0 + 20 and UW_Y0 <= y < UW_Y0 + 12 and
                       UW_FONT[(y - UW_Y0) // 2][(x - UW_X0) // 2] == "#")
             inverted = g.crashing and g.fc2                         # flips in step with the body's flash
@@ -263,11 +303,16 @@ def pixel(g, rows, x, y):
         if ch == "T":
             return RED if g.braking else DARKRED
         if ch == "G":
-            return grey(2)
+            return WHITE if (g.crashing and g.fc2) else grey(2)     # the spoiler flashes white
         if ch == "K":
             return BLACK
         if ch == "W":
             return ORANGE if (g.crashing and g.fc2) else WHITE      # the car flashes in a crash
+    # sun / moon
+    if SUN_X0 <= x < SUN_X0 + 32 and SUN_Y0 <= y < SUN_Y0 + 32:
+        cx, cy = (x - SUN_X0) // 8, (y - SUN_Y0) // 8
+        if not (cx in (0, 3) and cy in (0, 3)):
+            return rgb6(*SUN_COLOUR[phase_of(g)])
     # sky, far field, road
     if y < HORIZON:
         if night and star_at(x, y):
@@ -287,6 +332,34 @@ def pixel(g, rows, x, y):
 def render(g):
     rows = road_rows(g)
     return [[pixel(g, rows, x, y) for x in range(H_ACTIVE)] for y in range(V_ACTIVE)]
+
+
+# ---------------------------------------------------------------- audio
+def audio(g, vc):
+    """The 1-bit audio output (uio_out[7]) on scanline vc.  Every tone is a
+    bit of the line counter, so there are no oscillators: bit k is a square
+    wave at 31 469 / 2^(k+1) Hz.  First match wins:
+
+      attract screen    silent
+      crash             noise: vc[2] mixed with vc[1], vc[3] and vc[5] under
+                        sec_div[2:0], so the buzz changes every frame
+      chirp             7 frames after a new game or a time extension:
+                        4 frames of vc[4] (~980 Hz), then 3 of vc[3] (~1970 Hz)
+      last 10 seconds   a 0.13 s beep (8 frames) at the start of each second, vc[4]
+      otherwise         silent (an engine note was tried and taken out)
+    """
+    vc &= 0x1FF
+    b = lambda k: (vc >> k) & 1
+    if g.game_over:
+        return 0
+    if g.crashing:
+        d = g.sec_div
+        return b(2) ^ (b(3) & d & 1) ^ (b(5) & (d >> 1) & 1) ^ (b(1) & (d >> 2) & 1)
+    if g.chirp_t:
+        return b(4) if g.chirp_t >= 4 else b(3)
+    if g.secs < 10 and g.sec_div < 8:
+        return b(4)
+    return 0
 
 
 def rgb_to_uo(rgb, hsync=1, vsync=1):

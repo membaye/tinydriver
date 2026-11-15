@@ -9,7 +9,7 @@ TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
 PROJECT_SOURCES = tt_um_tinydriver.v vga_timing.v controls.v gamepad_pmod.v \
                   game_state.v depth_divider.v line_engine.v renderer.v \
-                  car_sprite.v score_digits.v
+                  car_sprite.v score_digits.v audio.v
 
 ifneq ($(GATES),yes)
 

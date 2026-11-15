@@ -57,16 +57,18 @@ module tt_um_tinydriver (
   localparam ENABLE_SCORE = 1;
   localparam ENABLE_STARS = 1;   // night-time stars
 
-  assign uio_out = 8'd0;
-  assign uio_oe  = 8'd0;
+  // uio[7] is the audio output (Tiny Tapeout Audio Pmod); the rest are unused inputs.
+  wire audio_out;
+  assign uio_out = {audio_out, 7'd0};
+  assign uio_oe  = 8'b1000_0000;
 
   // ----------------------------------------------------------------- reset
   // A chain, not three parallel copies: identical parallel flip-flops would
   // be merged back into one by synthesis, with the whole fan-out.
   reg rst_t_n;   // video timing, line engine, renderer           (~34 flip-flops)
-  reg rst_g_n;   // game control state and frame strobe           (~37)
-  reg rst_gb;    // game odo, lfsr, score -- active high          (~32)
-  reg rst_c_n;   // controls and gamepad receiver                 (~20)
+  reg rst_g_n;   // game control state and its frame strobe       (~38)
+  reg rst_gb;    // game odo, lfsr, score and their strobe -- active high (~33)
+  reg rst_c_n;   // controls, gamepad receiver and audio          (~24)
 
   // rst_gb is the inverse of rst_g_n on exactly the same clocks: a second
   // copy that synthesis cannot merge with the first, because its input is
@@ -97,11 +99,26 @@ module tt_um_tinydriver (
   // Decoded one clock early, at (479, 799), and registered: it enables ~70
   // flip-flops, and that fan-out tree should start at a flip-flop rather
   // than at a 20-bit compare.
-  reg frame_tick;
+  //
+  // Two copies, each enabling about half of the game state: frame_tick for
+  // the control state (reset by rst_g_n), frame_tick_b for odo, lfsr and
+  // score (reset by rst_gb).  The second is held inverted so that synthesis
+  // cannot merge the two back into one flip-flop with the whole fan-out.
+  wire frame_due = (pix_y == 10'd479) && (pix_x == 10'd799);
+  reg  frame_tick;
+  reg  frame_tick_bn;
+
   always @(posedge clk) begin
     if (!rst_g_n) frame_tick <= 1'b0;
-    else        frame_tick <= (pix_y == 10'd479) && (pix_x == 10'd799);
+    else          frame_tick <= frame_due;
   end
+
+  always @(posedge clk) begin
+    if (rst_gb) frame_tick_bn <= 1'b1;
+    else        frame_tick_bn <= !frame_due;
+  end
+
+  wire frame_tick_b = !frame_tick_bn;
 
   // -------------------------------------------------------------- controls
   wire btn_left, btn_right, btn_accel, btn_brake, btn_start;
@@ -125,6 +142,8 @@ module tt_um_tinydriver (
   wire [5:0]  secs;
   wire        game_over, crashing, fc2;
   wire [11:0] score;
+  wire [5:0]  sec_div;
+  wire        chirp;
 
   game_state #(
       .ENABLE_SCORE(ENABLE_SCORE)
@@ -133,6 +152,7 @@ module tt_um_tinydriver (
       .rst_n     (rst_g_n),
       .rst_b     (rst_gb),
       .frame_tick(frame_tick),
+      .frame_tick_b(frame_tick_b),
       .btn_left  (btn_left),
       .btn_right (btn_right),
       .btn_accel (btn_accel),
@@ -146,7 +166,23 @@ module tt_um_tinydriver (
       .game_over (game_over),
       .crashing  (crashing),
       .fc2       (fc2),
-      .score     (score)
+      .score     (score),
+      .sec_div   (sec_div),
+      .chirp     (chirp)
+  );
+
+  // ------------------------------------------------------------------ audio
+  audio u_aud (
+      .clk       (clk),
+      .rst_n     (rst_c_n),
+      .frame_tick(frame_tick),
+      .chirp     (chirp),
+      .game_over (game_over),
+      .crashing  (crashing),
+      .secs      (secs),
+      .sec_div   (sec_div),
+      .vc        (pix_y[5:1]),
+      .audio_out (audio_out)
   );
 
   // ------------------------------------------------------------- line path

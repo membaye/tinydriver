@@ -16,18 +16,20 @@
  * kerb, anything further out is grass.  Kerbs and
  * grass alternate in depth bands (band_l), which is the motion cue.
  *
- * Time of day comes from the game clock, so the race runs from day into night:
+ * Time of day follows the time extensions, a tribute to Night Driver: you
+ * drive until it is night.  Each extension (every 200 points) moves it on:
  *
- *   secs 60..45 day   44..30 golden hour   29..15 dusk   14..0 night
+ *   score 0..199 day   200..399 golden hour   400..599 dusk   600+ night
  *
- * The attract screen (secs 5..0) is night.  Each phase has its own sky,
- * far-field and grass colours; stars come out at night only.
+ * The attract screen is night.  Each phase has its own sky, far-field and
+ * grass colours; stars come out at night only.
  *
  * Layout (all windows are aligned so the decode is free):
  *
  *   time bar   y 16..23,  x 64 .. 64 + 8*secs      8 px per second, white, red under 10 s
  *   score      y 32..51,  x 64..111                3 digits, 16 px pitch
  *   sky        y 0..159 in three bands (y 0..63, 64..127, 128..159)
+ *   sun / moon y 32..63,  x 448..479                32 px, corners cut
  *   far field  y 160..183, where the road is too far away to draw cleanly
  *   road       y 184..479
  *   car        y 384..447, x 224..415              24 x 8 cells of 8 px, in a 256 x 64 window at (192, 384)
@@ -91,9 +93,9 @@ module renderer #(
   wire        on_road = on_kerb && ((r[10:6] != 5'd0) || (r[5:0] > rw[8:3]));   // r > rw/8 (rw/8 <= 39)
 
   // ----------------------------------------------------------- time of day
-  wire [1:0] phase = (secs >= 6'd45) ? 2'd0 :                   // day
-                     (secs >= 6'd30) ? 2'd1 :                   // golden hour
-                     (secs >= 6'd15) ? 2'd2 : 2'd3;             // dusk, night
+  // Half the hundreds digit is the number of extensions so far: score[10:9]
+  // for 0..799, and night from 800 (score[11]) as well as from 600.
+  wire [1:0] phase = (game_over || score[11]) ? 2'd3 : score[10:9];   // day, golden, dusk, night
   wire       night = (phase == 2'd3);
 
   // Colours per phase, as 4:1 multiplexers of constants.
@@ -106,6 +108,13 @@ module renderer #(
   wire [5:0] c_grass1 = phase[1] ? (phase[0] ? 6'b000100 : 6'b001000) : (phase[0] ? 6'b011000 : 6'b001100);
 
   wire in_sky = !pix_y[9] && !pix_y[8] && !(pix_y[7] && (pix_y[6] || pix_y[5]));   // y < 160
+
+  // Sun by day, moon at night: 4 x 4 cells of 8 px with the corners cut, in
+  // the aligned window x 448..479, y 32..63, so the decode is bit slices.
+  wire       sun   = (pix_x[9:5] == 5'd14) && (pix_y[9:5] == 5'd1)
+                   && !(((pix_x[4:3] == 2'd0) || (pix_x[4:3] == 2'd3)) && ((pix_y[4:3] == 2'd0) || (pix_y[4:3] == 2'd3)));
+  //                                    moon          dusk          golden        day
+  wire [5:0] c_sun = phase[1] ? (phase[0] ? 6'b101010 : 6'b110100) : (phase[0] ? 6'b111000 : 6'b111100);
   wire [5:0] c_sky = pix_y[7] ? c_sky2 : pix_y[6] ? c_sky1 : c_sky0;
 
   // -------------------------------------------------------------------- car
@@ -131,8 +140,11 @@ module renderer #(
   wire car = in_car && car_on;
 
   // UW on the number plate, yellow on black, California style.  The plate is
-  // car cells (rows 4..5, columns 10..13: x 304..335, y 416..431), and in
-  // those rows it is the only black on the car, so the letters are just a
+  // car cells (rows 4..5, columns 10..13: x 304..335, y 416..431) plus a 2 px
+  // rim on each side (x 302..337).  The rim is the outer 2 px of the cells
+  // next to it, found with the pixel-within-cell mirrored like the column,
+  // so one test covers both sides.  In rows 4..5 the plate is the only black
+  // on the car, so the letters are just a
   // yellow-or-black choice inside the car's black colour.  They are 2 x 2 px
   // font pixels, 20 x 12 px at (310, 418), centred on the car.  Every font
   // pixel starts on an even x and y, so the font column is {~pix_x[4],
@@ -148,12 +160,15 @@ module renderer #(
                          ((lr == 3'd4) || (lr == 3'd5)) ? 16'h1548 :
                          (lr == 3'd6)                   ? 16'h0A78 : 16'h0000;
   wire        uw       = on_plate && uw_row[{~pix_x[4], pix_x[3:1]}];
+  wire [1:0]  msub     = pix_x[2:1] ^ {2{scol[4]}};                   // pixel pair within the cell, mirrored
+  wire        rim      = on_plate && (hcol == 4'd13) && (msub == 2'b11);
+  wire [1:0]  code     = rim ? 2'd2 : car_code;
   reg  [5:0] c_car;
 
   always @(*) begin
-    case (car_code)
+    case (code)
       2'd0:    c_car = flash ? C_ORANGE : C_WHITE;               // body: flashes in a crash
-      2'd1:    c_car = C_GREY;                                   // wing and its struts
+      2'd1:    c_car = flash ? C_WHITE : C_GREY;                 // wing and struts: flash white in a crash
       2'd2:    c_car = (uw ^ (flash & on_plate)) ? C_YELLOW : C_BLACK;   // plate and letters (inverted in a crash), gap, tyres
       default: c_car = braking ? C_RED : C_DARKRED;              // tail lights
     endcase
@@ -196,6 +211,7 @@ module renderer #(
     else if (digit)   rgb <= game_over ? (fc2 ? C_YELLOW : C_ORANGE) : C_WHITE;
     else if (tbar)    rgb <= (secs < 6'd10) ? C_RED : C_WHITE;
     else if (car)     rgb <= c_car;
+    else if (sun)     rgb <= c_sun;
     else if (in_sky)  rgb <= star ? C_WHITE : c_sky;
     else if (!road_l) rgb <= c_far;
     else if (on_road) rgb <= C_ROAD;
