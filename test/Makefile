@@ -1,12 +1,15 @@
-# Makefile
-# See https://docs.cocotb.org/en/stable/quickstart.html for more info
+# Makefile -- cocotb test flow for tt_um_tinydriver.
+# Matches the Tiny Tapeout GF180 template (ttgf-verilog-template); only
+# PROJECT_SOURCES differs.  See https://docs.cocotb.org/en/stable/quickstart.html
 
 # defaults
 SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v
+PROJECT_SOURCES = tt_um_tinydriver.v vga_timing.v controls.v gamepad_pmod.v \
+                  game_state.v depth_divider.v line_engine.v renderer.v \
+                  car_sprite.v score_digits.v
 
 ifneq ($(GATES),yes)
 
