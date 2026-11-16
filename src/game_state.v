@@ -186,14 +186,18 @@ module game_state #(
   // curve and speed change only on frame_tick, so a copy of the drift
   // registered every clock is always current when the next frame_tick reads
   // it -- exact, and it takes the negate-and-multiply off the clock period.
-  // The copy is stored already inverted where it has to be; its sign is not
-  // stored at all, because it is drift_neg.
-  reg [3:0] drift_1c;
+  // The copy is stored already inverted where it has to be, with its sign
+  // as a fifth bit.  The sign is only drift_neg, but drift_neg is the
+  // curve's sign bit behind an inverter, and that bit has the whole line
+  // engine to drive: read directly, the sign reached the adder below
+  // through two fan-out buffers, and that was the slowest path on the chip
+  // (2.4 ns to spare).  One flip-flop puts it next to the bits it belongs to.
+  reg [4:0] drift_1c;                                             // {sign, drift or ~drift}
   always @(posedge clk)                                           // datapath only: no reset needed
-    drift_1c <= drift_prod[6:3] ^ {4{drift_neg}};
+    drift_1c <= {drift_neg, drift_prod[6:3] ^ {4{drift_neg}}};
 
-  wire [5:0] delta   = steer_1c + {{2{drift_neg}}, drift_1c}      // steering + drift, -20..19 ...
-                     + {5'd0, drift_neg};                         // ... + the 1 the drift owes
+  wire [5:0] delta   = steer_1c + {drift_1c[4], drift_1c}         // steering + drift, -20..19 ...
+                     + {5'd0, drift_1c[4]};                       // ... + the 1 the drift owes
   wire [8:0] px_next = player_x + {{3{delta[5]}}, delta}          // sign-extended to nine bits ...
                      + {8'd0, steer_neg};                         // ... + the 1 the steering owes
 
