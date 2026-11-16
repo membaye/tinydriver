@@ -44,8 +44,8 @@ module vga_timing (
   wire h_last = (hc == H_LAST);
   wire v_last = (vc == V_LAST);
 
-  // Shared with the renderer, which uses it to start the pylon test one
-  // clock ahead of the pixel (see renderer.v).
+  // Shared with the line engine, which decodes its strobes from it one
+  // clock early and registers them (see line_engine.v).
   assign hc_next = h_last ? 10'd0 : hc + 10'd1;
   wire [9:0] vc_next = h_last ? (v_last ? 10'd0 : vc + 10'd1) : vc;
 

@@ -30,8 +30,11 @@
  * unconnected pins produce at most one simultaneous edge after reset, so an
  * absent Pmod can never register a press and the raw buttons stay in control.
  *
- * Registers without reset: s_data, idx, the shadow registers and all1.
- * Each is written before any value derived from it is committed.
+ * Registers without reset: s_data, idx, the shadow registers and all1; each
+ * is written before any value derived from it is committed.  Also latch_q
+ * and clk_q, the edge detectors' memory: an edge needs the synchroniser's
+ * second stage to be 1, and that stage is reset, so they have followed it to
+ * 0 before it can be.
  */
 
 `default_nettype none
@@ -62,28 +65,29 @@ module gamepad_pmod #(
     if (!rst_n) begin
       s_latch <= 2'b00;
       s_clk   <= 2'b00;
-      latch_q <= 1'b0;
-      clk_q   <= 1'b0;
     end else begin
       s_latch <= {s_latch[0], pmod_latch};
       s_clk   <= {s_clk[0], pmod_clk};
-      latch_q <= s_latch[1];
-      clk_q   <= s_clk[1];
     end
   end
 
-  always @(posedge clk) s_data <= pmod_data;
+  always @(posedge clk) begin                                // no reset needed (see the header)
+    latch_q <= s_latch[1];
+    clk_q   <= s_clk[1];
+    s_data  <= pmod_data;
+  end
 
   wire latch_rise = s_latch[1] & ~latch_q;
   wire clk_rise   = s_clk[1] & ~clk_q;
   wire bit_in     = (ACTIVE_LOW != 0) ? ~s_data : s_data;
 
-  // Bit index within the current 12-bit group.
+  // Bit index within the current 12-bit group.  It counts the clock edges
+  // themselves: adding clk_rise is +1 on an edge and a hold otherwise.
   reg [3:0] idx;
 
   always @(posedge clk) begin
-    if (latch_rise)    idx <= 4'd0;
-    else if (clk_rise) idx <= (idx == 4'd11) ? 4'd0 : idx + 4'd1;
+    if (latch_rise || (clk_rise && (idx == 4'd11))) idx <= 4'd0;   // new frame, or new group
+    else                                            idx <= idx + {3'd0, clk_rise};
   end
 
   // Shadow of the group being received, and "every bit so far was 1".

@@ -16,6 +16,8 @@
  * kerb, anything further out is grass.  Kerbs and
  * grass alternate in depth bands (band_l), which is the motion cue.
  *
+ * Registers without reset: d and d_far, rewritten on every clock.
+ *
  * Time of day follows the time extensions, a tribute to Night Driver: you
  * drive until it is night.  Each extension (every 200 points) moves it on:
  *
@@ -47,9 +49,8 @@ module renderer #(
     input  wire [9:0]  pix_y,
     input  wire        active,
     input  wire [11:0] rc,          // road centre - 1
-    input  wire [8:0]  rw,          // road half-width
+    input  wire [8:0]  rw,          // road half-width: this row's dy
     input  wire        band_l,
-    input  wire        road_l,
     input  wire        game_over,
     input  wire        crashing,
     input  wire        braking,     // brake button, synchronised in controls
@@ -71,26 +72,44 @@ module renderer #(
   // --------------------------------------------------- early stage (next pixel)
   // Work that is too deep for one clock is done one clock early, for the
   // pixel coming up, and registered.  rc is centre - 1, so pix_x - rc is
-  // already (x + 1) - centre; at hc 799 `wrap` forces the operand to -1 so
-  // pixel 0 comes out right.  rc is latched at hc 672, so the early stage for
-  // pixel 0 (at hc 799) always sees the current line's centre.
-  reg wrap;                                                     // high while hc = 799
-  always @(posedge clk) wrap <= (pix_x == 10'd798);             // datapath only: no reset needed
-
-  wire [11:0] x_ahead = {2'b00, pix_x} | {12{wrap}};            // next pixel's x; -1 means 0 of the next line
+  // already (x + 1) - centre.  rc is written at hc 672, so the early stage
+  // for pixel 0 (at hc 799) always sees the current line's centre.
+  //
+  // At hc 799 the pixel coming up is pixel 0, so the operand must be -1.
+  // 799 is 11_0001_1111: OR-ing ones into its three zero bits, and into the
+  // two bits above the counter, makes it -1.  That takes no decoder.  Bits 9
+  // and 8 are both set only at hc 768..799, all of it blanking, and 799 is
+  // the only one of those clocks whose result reaches a visible pixel -- so
+  // "bits 9 and 8" serves as "hc is 799".
+  wire        wrap    = pix_x[9] & pix_x[8];                    // hc 768..799; only 799 matters
+  wire [11:0] x_ahead = {wrap, wrap, pix_x[9:8],                // pix_x as it is, or at 799 ...
+                         pix_x[7:5] | {3{wrap}}, pix_x[4:0]};   // ... -1: pixel 0 of the next line
   wire [11:0] e_n     = x_ahead - rc;                           // next x - centre
-  reg  [10:0] d;                                                // distance from the centre
 
-  // d is |x - centre| by inversion: x - centre on the right, centre - x - 1
-  // on the left.  The road is therefore symmetric about centre - 1/2.
-  always @(posedge clk) d <= e_n[10:0] ^ {11{e_n[11]}};         // datapath only: no reset needed
+  // The distance is |x - centre| by inversion: x - centre on the right,
+  // centre - x - 1 on the left.  The road is therefore symmetric about
+  // centre - 1/2.  The half-width never exceeds 319, so a distance of 512 or
+  // more is off the road however far it is: bits 10 and 9 share a flip-flop.
+  wire [10:0] d_n = e_n[10:0] ^ {11{e_n[11]}};                  // next pixel's distance from the centre
+  reg  [8:0]  d;                                                // this pixel's distance, if under 512
+  reg         d_far;                                            // this pixel is 512 or more from the centre
+
+  always @(posedge clk) begin                                   // datapath only: no reset needed
+    d     <= d_n[8:0];
+    d_far <= d_n[10] | d_n[9];
+  end
 
   // ------------------------------------------------------------------ road
   // r = rw - d: positive and non-zero inside the kerb's outer edge; the
   // kerb is the last rw/8 of it, so road is r > rw/8 (d < rw - rw/8).
-  wire [11:0] r       = {3'b000, rw} - {1'b0, d};
-  wire        on_kerb = !r[11] && (r[10:0] != 11'd0);           // d < rw: road or kerb
-  wire        on_road = on_kerb && ((r[10:6] != 5'd0) || (r[5:0] > rw[8:3]));   // r > rw/8 (rw/8 <= 39)
+  wire [9:0] r       = {1'b0, rw} - {1'b0, d};                  // bit 9 is the borrow: d > rw
+  wire       on_kerb = !d_far && !r[9] && (r[8:0] != 9'd0);     // d < rw: road or kerb
+  wire       on_road = on_kerb && ((r[8:6] != 3'd0) || (r[5:0] > rw[8:3]));   // r > rw/8 (rw/8 <= 39)
+
+  // Below the horizon the first 24 rows (dy 0..23, y 160..183) are the far
+  // field: the road is too narrow there to draw without aliasing.  rw is dy,
+  // so the test needs no row decode of its own.
+  wire       far     = (rw < 9'd24);
 
   // ----------------------------------------------------------- time of day
   // Half the hundreds digit is the number of extensions so far: score[10:9]
@@ -213,7 +232,7 @@ module renderer #(
     else if (car)     rgb <= c_car;
     else if (sun)     rgb <= c_sun;
     else if (in_sky)  rgb <= star ? C_WHITE : c_sky;
-    else if (!road_l) rgb <= c_far;
+    else if (far)     rgb <= c_far;
     else if (on_road) rgb <= C_ROAD;
     else if (on_kerb) rgb <= band_l ? C_RED : C_WHITE;
     else              rgb <= band_l ? c_grass1 : c_grass0;

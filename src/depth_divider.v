@@ -4,47 +4,51 @@
  *
  * depth_divider -- serial restoring divider, one quotient bit per clock.
  *
- * Computes q = floor(init * 2^10 / d) over ten run cycles.  The dividend is
- * never stored: because the dividends we need (2^14 and curve * 2^10) have
- * all their set bits in the top five positions, the top of the dividend is
- * loaded straight into the partial remainder and the remaining ten dividend
- * bits are zeros, which a restoring divider shifts in for free.
+ * Produces q = floor(init * 2^10 / d), most significant bit first, on the
+ * ten clocks after `load`.  The dividend is never stored: because the
+ * dividends we need (2^14 and curve * 2^10) have all their set bits in the
+ * top five positions, the top of the dividend is loaded straight into the
+ * partial remainder and the remaining ten dividend bits are zeros, which a
+ * restoring divider shifts in for free.
  *
  *   step: rs = {rem, 0};  if rs >= d: rem = rs - d, bit = 1  else rem = rs, bit = 0
  *
- * Requires init < d (true for every road row: d >= 24 > 16 >= init) and
- * d held stable while running.  rem < d <= 319 always, so 9 bits suffice;
- * the result is read from q the clock after the last run cycle.
+ * Only the remainder lives here.  The quotient is not stored either: the
+ * caller shifts qbit into whatever register it wants the result in, so the
+ * divider is nine flip-flops and one subtractor.
  *
- * Registers without reset: rem, q -- loaded by `load` before every use.
+ * The remainder steps on every clock that is not a load -- there is no run
+ * enable to pay for.  After the tenth bit it carries on dividing zeros,
+ * which nothing reads, until the next load starts it again.
+ *
+ * Requires init < d (true for every road row: d >= 24 > 16 >= init) and
+ * d held stable while the caller is collecting bits.  rem < d <= 319
+ * always, so 9 bits suffice.
+ *
+ * Register without reset: rem -- loaded by `load` before every use.
  */
 
 `default_nettype none
 
 module depth_divider (
     input  wire       clk,
-    input  wire       load,   // rem <= init, q <= 0
-    input  wire       run,    // one quotient bit per clock while high
+    input  wire       load,   // rem <= init: start a division
     input  wire [4:0] init,   // top of the dividend: 16 for 2^14, or |curve| for curve*2^10
     input  wire [8:0] d,      // divisor
-    output reg  [9:0] q
+    output wire       qbit    // this clock's quotient bit
 );
 
-  reg  [8:0] rem;
-  wire [9:0] rs   = {rem, 1'b0};
-  wire       ge   = (rs >= {1'b0, d});
-  wire [9:0] diff = rs - {1'b0, d};
+  reg  [8:0]  rem;
+  wire [9:0]  rs   = {rem, 1'b0};                    // remainder with the next dividend bit (a 0) shifted in
+  wire [10:0] diff = {1'b0, rs} - {2'b00, d};        // one subtractor: bit 10 is the borrow, rs < d
 
-  always @(posedge clk) begin
-    if (load) begin
-      rem <= {4'd0, init};
-      q   <= 10'd0;
-    end else if (run) begin
-      rem <= ge ? diff[8:0] : rs[8:0];
-      q   <= {q[8:0], ge};
-    end
-  end
+  assign qbit = !diff[10];                           // rs >= d: the divisor goes in
 
-  wire _unused_ok = &{diff[9], 1'b0};
+  always @(posedge clk)                              // datapath only: no reset needed
+    rem <= load ? {4'd0, init}                       // start: the top of the dividend
+         : qbit ? diff[8:0]                          // it went in: keep the difference
+         :        rs[8:0];                           // it did not: restore (keep rs)
+
+  wire _unused_ok = &{diff[9], 1'b0};                // rs - d < d <= 319 when it is kept: bit 9 is always 0
 
 endmodule

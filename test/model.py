@@ -51,7 +51,7 @@ ROAD_Y0 = HORIZON + DY_MIN          # first road row (184); 160..183 is the far 
 
 # Handling.  These are the chip's values; a playtest script can override them to
 # try a change by feel before it goes into the RTL.
-SEGMENT_UNITS = 256                 # distance per bend: a new target each time odo bit 11 toggles
+SEGMENT_UNITS = 256                 # distance per bend: a new target each time odo wraps (11 bits)
 CURVE_EASE_FRAMES = 4               # the bend moves 1 unit toward its target every 4 frames
 TOP_SPEED = 63
 
@@ -98,7 +98,7 @@ class Game:
 
     def __init__(self, enable_score=True):
         self.enable_score = enable_score
-        self.odo = 0            # 12 bits, 3 fractional
+        self.odo = 0            # 11 bits, 3 fractional: wraps every segment (256 units)
         self.speed = 24         # 0..63; power-up is the attract screen
         self.player_x = 0       # signed, |x| < 256
         self.curve = 0          # signed, -15..15
@@ -167,7 +167,8 @@ class Game:
         playing = not self.game_over and not secs_zero
         tgt = self.curve_target()
         cneg, cmag = self.curve_neg, self.curve_mag     # drift uses the pre-frame bend
-        odo_next = (self.odo + self.speed) & 0xFFF
+        seg_len = SEGMENT_UNITS * 8                     # odo has 3 fractional bits
+        odo_next = (self.odo + self.speed) % seg_len    # the register wraps at the segment boundary
         score_cross = ((odo_next >> 9) & 1) != ((self.odo >> 9) & 1)
 
         # Time extension: +20 s each time the score passes an even hundred
@@ -187,8 +188,7 @@ class Game:
         self.secs = (secs_dec + 20) & 63 if ext else secs_dec
 
         # the road advances in every state
-        seg_len = SEGMENT_UNITS * 8                     # odo has 3 fractional bits
-        if (self.odo + self.speed) // seg_len != self.odo // seg_len:
+        if self.odo + self.speed >= seg_len:
             self.lfsr = self.lfsr_next()                # new segment
         if self.enable_score and playing and score_cross:
             self.score = min(self.score + 1, 999)

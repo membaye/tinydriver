@@ -6,7 +6,7 @@
  * between frames lives here, and it all advances on one clock edge per
  * frame (frame_tick, the first clock of vertical blanking).
  *
- *   odo       12  distance travelled, 3 fractional bits
+ *   odo       11  distance travelled, 3 fractional bits; wraps every 256 units
  *   speed      6  0..63, in 1/8 distance units per frame
  *   player_x   9  lateral position across the road, two's complement
  *   curve      5  current bend, two's complement -15..15
@@ -39,6 +39,24 @@
  *
  * No multiplier larger than 4x3 bits and no signed arithmetic: signed
  * comparisons use offset-binary (flip the sign bit, compare unsigned).
+ *
+ * One adder per counter, and no hold multiplexer.  sec_div, secs, speed,
+ * curve and the score digits each step by one of a few small constants, so
+ * each has a single adder whose addend is chosen by the rules -- not one
+ * adder per rule and a multiplexer after.  And the addend is zero on every
+ * clock that is not a frame tick, so the adder itself holds the value for
+ * the 419 999 clocks in between: these registers have no enable.
+ *
+ * Reset has no gates of its own on most of these flip-flops either.  The top
+ * level holds frame_tick high for as long as rst_n is low, so reset is a
+ * frame update like any other, and rst_n only steers that update down a
+ * branch it already has: "time's up" loads the same attract-screen state
+ * that reset needs (bar the 5 s hold), and "new game" already clears the
+ * score.  Only registers with no such branch (curve, odo, lfsr) test rst_n
+ * themselves.
+ *
+ * Registers without reset: drift_1c, seg_cross and score_cross.  They are
+ * copies, rewritten on every clock from registers that are reset.
  */
 
 `default_nettype none
@@ -47,49 +65,58 @@ module game_state #(
     parameter ENABLE_SCORE = 1
 ) (
     input  wire        clk,
-    input  wire        rst_n,       // reset for the control state
-    input  wire        rst_b,       // active high, same timing: reset for odo, lfsr, score
-    input  wire        frame_tick,
+    input  wire        rst_n,        // low: the frame update loads the power-up state
+    input  wire        frame_tick,   // one clock per frame, and every clock while rst_n is low
     input  wire        frame_tick_b, // a second copy of frame_tick, for odo, lfsr and score
     input  wire        btn_left,
     input  wire        btn_right,
     input  wire        btn_accel,
     input  wire        btn_brake,
     input  wire        btn_start,
-    output reg  [11:0] odo,
+    output wire [3:0]  odo_phase,    // odo[6:3]: slides the kerb and grass bands toward the viewer
     output reg  [8:0]  player_x,
     output wire        curve_neg,
     output wire [3:0]  curve_mag,
     output reg  [5:0]  secs,
     output reg         game_over,
     output wire        crashing,
-    output wire        fc2,         // ~4 Hz square wave for flashing
+    output wire        fc2,          // ~4 Hz square wave for flashing
     output reg  [11:0] score,
-    output reg  [5:0]  sec_div,     // frame counter within the second, for the audio
-    output wire        chirp        // a new game or a time extension, valid on frame_tick
+    output reg  [5:0]  sec_div,      // frame counter within the second, for the audio
+    output wire        chirp         // a new game or a time extension, valid on frame_tick
 );
 
-  reg [5:0] speed;
-  reg [4:0] curve;
-  reg [7:0] lfsr;
-  reg [1:0] crash_t;
+  reg [10:0] odo;
+  reg [5:0]  speed;
+  reg [4:0]  curve;
+  reg [7:0]  lfsr;
+  reg [1:0]  crash_t;
 
   // ------------------------------------------------------------ timebase
-  wire       sec_tick = (sec_div == 6'd59);
-  wire [2:0] fc       = sec_div[2:0];
+  wire       sec_tick = (sec_div == 6'd59);                     // last frame of the second
+  wire [2:0] fc       = sec_div[2:0];                           // frame sub-counter
   assign fc2 = sec_div[2];
 
-  wire [11:0] odo_next = odo + {6'd0, speed};
+  // ------------------------------------------------------------ odometer
+  // odo + speed, written as two adders in a row so that the two carries the
+  // game needs have names.  It is still one ripple chain.
+  //   carry out of bit 8  : another 64 distance units -> one point
+  //   carry out of bit 10 : another 256 units         -> a new track segment
+  // Nothing needs the distance beyond 256 units, so odo stops at bit 10 and
+  // the segment boundary is simply the register wrapping.
+  wire [9:0] odo_lo = {1'b0, odo[8:0]}  + {4'd0, speed};         // bit 9 is the carry
+  wire [2:0] odo_hi = {1'b0, odo[10:9]} + {2'd0, odo_lo[9]};     // bit 2 is the carry
 
-  // Whether this frame's step crosses a segment (bit 11, every 256 distance
-  // units) or score (bit 9, every 64 units) boundary.  Registered every clock for the same reason as drift below:
-  // odo and speed only change on frame_tick, so the copy is always current
-  // when it is used, and the 12-bit add no longer feeds the LFSR and BCD
-  // score enables in the same clock.
+  assign odo_phase = odo[6:3];                                  // 8 units per band step
+
+  // Both carries are registered on every clock.  odo and speed only change on
+  // frame_tick, so the copies are always current when the next frame_tick
+  // reads them, and the 11-bit carry chain is not in front of the LFSR and
+  // BCD score enables in the same clock.
   reg seg_cross, score_cross;
   always @(posedge clk) begin                                   // datapath only: no reset needed
-    seg_cross   <= odo_next[11] ^ odo[11];                        // every 256 units
-    score_cross <= odo_next[9]  ^ odo[9];
+    seg_cross   <= odo_hi[2];                                   // every 256 units
+    score_cross <= odo_lo[9];                                   // every 64 units
   end
 
   // ------------------------------------------------------------- track
@@ -105,11 +132,14 @@ module game_state #(
   wire [7:0] lfsr_step    = lfsr[0] ? ({1'b0, lfsr[7:1]} ^ 8'hB8)
                                     : {1'b0, lfsr[7:1]};
 
-  wire [4:0] cv_ob    = {~curve[4], curve[3:0]};          // offset binary
-  wire [4:0] ct_ob    = {~curve_target[4], curve_target[3:0]};
-  wire [5:0] cdiff    = {1'b0, ct_ob} - {1'b0, cv_ob};          // target - curve
-  wire       curve_gt = cdiff[5];                                // negative: curve is above target
-  wire       curve_lt = !cdiff[5] && (cdiff[4:0] != 5'd0);       // positive: curve is below target
+  // The bend eases one unit toward its target every fourth frame.  +1 is
+  // 00001 and -1 is 11111, so the step is the direction bit copied into the
+  // top four addend bits: one adder goes both ways.
+  wire       curve_gt   = ({~curve[4], curve[3:0]} >                       // offset binary:
+                           {~curve_target[4], curve_target[3:0]});         //   curve is above its target
+  wire       ease       = frame_tick && (fc[1:0] == 2'b00)                 // every 4th frame ...
+                                     && (curve != curve_target);           // ... until it arrives
+  wire [4:0] curve_step = {{4{ease && curve_gt}}, ease};                   // -1 if above, else +1; 0 if not easing
 
   assign curve_neg = curve[4];
   assign curve_mag = curve[4] ? (4'd0 - curve[3:0]) : curve[3:0];
@@ -122,31 +152,57 @@ module game_state #(
   assign crashing = (crash_t != 2'd0);
   wire moving     = (speed != 6'd0);
 
-  wire [2:0] steer      = 3'd3 + {1'b0, speed[5:4]};           // 3..6
-  wire [6:0] drift_prod = {3'd0, curve_mag} * {4'd0, speed[5:3]};
+  // Brake, throttle and coasting all go through one adder: the rules only
+  // choose what it adds.  The pedals work while a game is on and the car is
+  // not held in a crash; otherwise, and between frames, the adder adds 0.
+  // (A crash, the end of the game and a new game load speed directly, below.)
+  wire       drive      = frame_tick && !game_over && !crashing;
+  wire [5:0] speed_step =
+      !drive    ? 6'd0
+    : btn_brake ? ((speed[5:1] != 5'd0) ? 6'b111110                 // -2 per frame ...
+                                        : {6{speed[0]}})            // ... or the last 1, down to 0
+    : btn_accel ? {5'd0, fc[0] && (speed != 6'd63)}                 // +1 every other frame, up to 63
+    :             {6{(fc == 3'd0) && moving}};                      // -1 every eighth frame, down to 0
 
-  // curve and speed change only on frame_tick, so a copy of the product
+  // -------------------------------------------------- steering and drift
+  // player_x moves by the steering (toward the held button) plus the drift
+  // (toward the outside of the bend); either can be negative.  Two's-
+  // complement negation is "invert, then add 1".  Here only the inversion is
+  // done, and each +1 rides into an adder on a carry input that was free:
+  //
+  //   steer_1c = steer or ~steer   (~steer = -steer - 1: 1 owed when steering left)
+  //   drift_1c = drift or ~drift   (~drift = -drift - 1: 1 owed when the bend is positive)
+  //
+  // so there is no incrementer anywhere between the buttons and player_x.
+  wire [2:0] steer     = 3'd3 + {1'b0, speed[5:4]};               // 3..6
+  wire       steer_on  = (btn_left ^ btn_right) & moving;         // exactly one button, and rolling
+  wire       steer_neg = steer_on & btn_left;                     // left is negative
+  wire [5:0] steer_1c  = {{3{steer_neg}},                         // sign extension
+                          (steer ^ {3{steer_neg}}) & {3{steer_on}}};   // +steer, ~steer, or 0
+
+  wire [6:0] drift_prod = {3'd0, curve_mag} * {4'd0, speed[5:3]}; // 0..105; drift is its top four bits, 0..13
+  wire       drift_neg  = !curve_neg;                             // a positive bend pushes toward -x
+
+  // curve and speed change only on frame_tick, so a copy of the drift
   // registered every clock is always current when the next frame_tick reads
   // it -- exact, and it takes the negate-and-multiply off the clock period.
-  // The sign (toward the outside of the bend) is folded into the copy too,
-  // so the 6-bit negation is off the clock period as well.
-  wire [5:0] drift_nx = {2'd0, drift_prod[6:3]};                // 0..13
-  reg  [5:0] drift_s;                                           // signed, -13..13
-  always @(posedge clk)                                         // datapath only: no reset needed
-    drift_s <= curve_neg ? drift_nx : (6'd0 - drift_nx);
+  // The copy is stored already inverted where it has to be; its sign is not
+  // stored at all, because it is drift_neg.
+  reg [3:0] drift_1c;
+  always @(posedge clk)                                           // datapath only: no reset needed
+    drift_1c <= drift_prod[6:3] ^ {4{drift_neg}};
 
-  wire       steer_on = (btn_left ^ btn_right) & moving;
-  wire [5:0] steer_s  = !steer_on ? 6'd0
-                      : btn_right ? {3'd0, steer}
-                                  : (6'd0 - {3'd0, steer});
-  wire [5:0] delta    = steer_s + drift_s;                      // -19..19
-  wire [8:0] px_next  = player_x + {{3{delta[5]}}, delta};
+  wire [5:0] delta   = steer_1c + {{2{drift_neg}}, drift_1c}      // steering + drift, -20..19 ...
+                     + {5'd0, drift_neg};                         // ... + the 1 the drift owes
+  wire [8:0] px_next = player_x + {{3{delta[5]}}, delta}          // sign-extended to nine bits ...
+                     + {8'd0, steer_neg};                         // ... + the 1 the steering owes
 
   // ------------------------------------------------------------- score
-  wire [11:0] score_inc =
-      (score[3:0]  != 4'd9) ? {score[11:4], score[3:0] + 4'd1} :
-      (score[7:4]  != 4'd9) ? {score[11:8], score[7:4] + 4'd1, 4'd0} :
-      (score[11:8] != 4'd9) ? {score[11:8] + 4'd1, 8'd0} : 12'h999;
+  // The digits are BCD, so they never exceed 9, and 9 is the only value they
+  // take that has bits 3 and 0 both set: two bits decide "is this digit 9".
+  wire u9 = score[3]  & score[0];                               // units    == 9
+  wire t9 = score[7]  & score[4];                               // tens     == 9
+  wire h9 = score[11] & score[8];                               // hundreds == 9
 
   // -------------------------------------------------------- frame update
   // Attract mode is the game-over state: the road keeps scrolling at
@@ -156,40 +212,47 @@ module game_state #(
 
   wire secs_zero = (secs == 6'd0);
   wire playing   = !game_over && !secs_zero;
-  wire new_game  = game_over && secs_zero && btn_start;
+  wire new_game  = rst_n && game_over && secs_zero && btn_start;
+  wire scoring   = (ENABLE_SCORE != 0) && playing && score_cross;   // +1 point per 64 units
 
   // Time extension: the score is about to pass an even hundred (199 -> 200,
-  // 399, 599, 799): x99 with an odd hundreds digit, not 999.
-  wire ext = (ENABLE_SCORE != 0) && playing && score_cross
-          && (score[7:0] == 8'h99) && score[8] && (score[11:8] != 4'h9);
-  // +20, or +19 when the second also ticks: one adder.  No cap is needed:
-  // 200 points take at least 27 s even at top speed, so secs is at most 33
-  // at the first extension and never more than 53 after any of them.
-  wire [5:0] secs_ext = secs + {3'b010, !sec_tick, sec_tick, sec_tick};
+  // 399, 599, 799): x99 with an odd hundreds digit other than 9.  For a BCD
+  // digit, "odd and not 9" is bit 0 set and bit 3 clear.
+  wire ext = scoring && u9 && t9 && score[8] && !score[11];
+
+  // The score counts in BCD, a digit at a time.  Each digit's "add one" is
+  // its adder's carry input, so a digit that is not being stepped adds 0 and
+  // holds; a 9 that is stepped goes to 0 and steps the digit above.  At 999
+  // nothing steps.
+  wire inc_u = frame_tick_b && scoring && !(u9 && t9 && h9);    // units    + 1: one more point
+  wire inc_t = inc_u && u9;                                     // tens     + 1: the units wrap
+  wire inc_h = inc_t && t9;                                     // hundreds + 1: the tens wrap too
+
+  // secs has one adder.  The second ticking is -1; an extension is +20, or
+  // +19 if the second ticks on the same frame.  No cap is needed: 200 points
+  // take at least 27 s even at top speed, so secs is at most 33 at the first
+  // extension and never more than 53 after any of them.
+  wire       secs_dec  = frame_tick && sec_tick && !secs_zero;  // the countdown stops at 0
+  wire       secs_ext  = frame_tick && ext;
+  wire [5:0] secs_step = secs_ext ? {3'b010, !secs_dec, secs_dec, secs_dec}   // +20 (010100) or +19 (010011)
+                                  : {6{secs_dec}};                           // -1 (111111) or 0
 
   assign chirp = new_game | ext;
 
   always @(posedge clk) begin
-    if (!rst_n) begin
-      speed     <= ATTRACT_SPEED;
-      player_x  <= 9'd0;
-      curve     <= 5'd0;
-      secs      <= 6'd0;
-      sec_div   <= 6'd0;
-      crash_t   <= 2'd0;
-      game_over <= 1'b1;
-    end else if (frame_tick) begin
-      sec_div <= sec_tick ? 6'd0 : sec_div + 6'd1;
-      if (ext)                         secs <= secs_ext;
-      else if (sec_tick && !secs_zero) secs <= secs - 6'd1;
+    // The counters: stepped on every clock, by zero unless it is a frame tick.
+    sec_div <= (frame_tick && sec_tick) ? 6'd0                  // 59 -> 0
+                                        : sec_div + {5'd0, frame_tick};
+    secs    <= secs  + secs_step;
+    speed   <= speed + speed_step;
+    curve   <= curve + curve_step;
+    if (!rst_n) curve <= 5'd0;                              // nothing below loads curve: its own reset
 
-      if (fc[1:0] == 2'b00) begin                   // the bend eases 1 unit per 4 frames
-        if (curve_lt)      curve <= curve + 5'd1;
-        else if (curve_gt) curve <= curve - 5'd1;
-      end
-
-      if (game_over) begin
-        if (new_game) begin                         // new game
+    // The rules that load a register outright, and the registers that are not
+    // counters.  A later assignment wins, so these override the steps above.
+    if (frame_tick) begin
+      if (rst_n && game_over) begin                         // attract screen: only START does anything
+        if (new_game) begin                                 // new game
           speed     <= 6'd0;
           player_x  <= 9'd0;
           secs      <= 6'd60;
@@ -197,60 +260,58 @@ module game_state #(
           game_over <= 1'b0;
         end
 
-      end else if (secs_zero) begin                 // time's up: attract, START locked out 5 s
+      end else if (!rst_n || secs_zero) begin               // reset, or time's up: to the attract screen
         game_over <= 1'b1;
         speed     <= ATTRACT_SPEED;
         player_x  <= 9'd0;
         crash_t   <= 2'd0;
-        secs      <= 6'd5;
+        secs      <= rst_n ? 6'd5 : 6'd0;                   // START locked out 5 s after a game, not after reset
         sec_div   <= 6'd0;
 
-      end else if (hit) begin                       // playing: crash
+      end else if (hit) begin                               // playing: crash
         speed    <= 6'd0;
         player_x <= 9'd0;
         crash_t  <= 2'd2;
 
-      end else begin                                // playing
+      end else begin                                        // playing
         player_x <= px_next;
-        if (crashing) begin
-          if (sec_tick) crash_t <= crash_t - 2'd1;
-        end else if (btn_brake) begin
-          speed <= (speed > 6'd2) ? speed - 6'd2 : 6'd0;
-        end else if (btn_accel) begin
-          if (fc[0] && (speed != 6'd63)) speed <= speed + 6'd1;
-        end else if ((fc == 3'd0) && moving) begin
-          speed <= speed - 6'd1;
-        end
+        if (crashing && sec_tick) crash_t <= crash_t - 2'd1;   // crash hold: 1-2 s, counted in seconds
       end
     end
   end
 
-  // odo, lfsr and score have their own block, their own copy of the reset
-  // (rst_b, asserted on exactly the same clocks as !rst_n) and their own copy
-  // of the frame strobe (frame_tick_b, high on the same clocks as frame_tick).
-  // The first CI run of the colour build showed why: while they shared the
-  // block above, rst_n gated their updates too, so it fanned out to every
-  // flip-flop here and the resizer chained five delay-cell buffers onto it.
+  // odo, lfsr and score have their own block and their own copy of the frame
+  // strobe (frame_tick_b, high on the same clocks as frame_tick), so that
+  // neither strobe has to drive all ~70 flip-flops of this module.  The first
+  // CI run of the colour build showed why: one net that wide picked up a
+  // chain of five delay-cell buffers from the resizer.
   always @(posedge clk) begin
-    if (rst_b) begin
-      odo   <= 12'd0;
-      lfsr  <= 8'hE1;
-      score <= 12'd0;
-    end else if (frame_tick_b) begin
-      // The road advances in every state, so the track keeps moving on the
-      // attract screen.  The LFSR never resets, so every game is different.
-      odo <= odo_next;
-      if (seg_cross) lfsr <= lfsr_step;                                          // new segment
-      if (new_game)                                          score <= 12'd0;
-      else if ((ENABLE_SCORE != 0) && playing && score_cross) score <= score_inc;  // +1 per 64 units
+    // The road advances in every state, so the track keeps moving on the
+    // attract screen.  (odo keeps its enable: the registered carries above
+    // need the sum with speed on every clock, not with zero.)
+    if (frame_tick_b) odo <= {odo_hi[1:0], odo_lo[8:0]};
+
+    // The LFSR is never reloaded after reset, so every game is different.
+    if (frame_tick_b && seg_cross) lfsr <= lfsr_step;       // new segment
+
+    score[3:0]  <= inc_t ? 4'd0 : score[3:0]  + {3'd0, inc_u};   // 9 -> 0, or + 1, or + 0
+    score[7:4]  <= inc_h ? 4'd0 : score[7:4]  + {3'd0, inc_t};
+    score[11:8] <=                score[11:8] + {3'd0, inc_h};   // never stepped at 9
+    if (frame_tick_b && (new_game || !rst_n)) score <= 12'd0;    // frame_tick_b is high throughout reset
+
+    if (!rst_n) begin
+      odo  <= 11'd0;
+      lfsr <= 8'hE1;                                        // not 0: the one state a Galois LFSR cannot leave
     end
   end
 
   wire _unused_ok = &{drift_prod[2:0], 1'b0};
 
-  // Note for review: drift_s, seg_cross and score_cross are one clock behind
-  // the state they are computed from.  That is safe because frame_tick is
-  // never on two consecutive clocks (once per 420 000 in the chip; once per
-  // 2 in the fastest test), so it never sees a stale copy.
+  // Note for review: drift_1c, seg_cross and score_cross are one clock behind
+  // the state they are computed from.  That is safe because a frame_tick that
+  // changes that state is never followed by another on the next clock (once
+  // per 420 000 in the chip; once per 2 in the fastest test).  The exception
+  // is reset, when frame_tick is high on every clock -- and reset loads
+  // constants, reading none of the three.
 
 endmodule

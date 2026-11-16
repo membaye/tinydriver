@@ -231,20 +231,34 @@ async def test_gamepad(dut):
 
 @cocotb.test(skip=GL)
 async def test_divider(dut):
+    """Every road row, both divisions, and what is built from them.  The
+    quotient has no register of its own: it is collected in rc[9:0], the bend
+    already inverted when the curve is negative, and at hc 672 the road centre
+    is written over it."""
     await start(dut)
     vga, line = dut.user_project.u_vga, dut.user_project.u_line
+    await tick(dut, 800)                                     # one whole line, so that every line register is loaded
     for dy in range(24, 320):
-        for cmag in (0, 1, 7, 15):
+        for curve in (0, 1, 7, 15, -1, -7, -15):
+            odo = (dy * 37 + curve) & 0x7FF                  # sweep the band phase as well
+            game(dut).odo.value = odo
+            game(dut).curve.value = curve & 31
             vga.vc.value = dy + 159
             vga.hc.value = 639
-            game(dut).curve.value = cmag
-            await tick(dut, 12)                              # load at 640, run 641..650
-            q = int(line.u_div.q.value)
+            await tick(dut, 12)                              # rw and load at 640, shift 641..650
+            assert int(line.rw.value) == dy, "rw dy=%d" % dy
+            q = int(line.rc.value) & 1023
             assert q == 16384 // dy, "dy=%d: q=%d expected %d" % (dy, q, 16384 // dy)
-            await tick(dut, 16)                              # load |curve| at 656, run 657..666
-            assert int(line.z_lo.value) == (8192 // dy) & 31, "z_lo dy=%d" % dy
-            q = int(line.u_div.q.value)
-            assert q == cmag * 1024 // dy, "dy=%d cmag=%d: q=%d" % (dy, cmag, q)
+            await tick(dut, 16)                              # band_l and load |curve| at 656, shift 657..666
+            band = ((8192 // dy + (odo >> 3)) >> 3) & 1
+            assert int(line.band_l.value) == band, "band_l dy=%d odo=%d" % (dy, odo)
+            bend = abs(curve) * 1024 // dy
+            q = int(line.rc.value) & 1023
+            assert q == (bend ^ 1023 if curve < 0 else bend), "dy=%d curve=%d: q=%d" % (dy, curve, q)
+            await tick(dut, 6)                               # centre at 672
+            centre = 320 + bend if curve >= 0 else 320 - bend   # player_x is 0 after reset
+            rc = model.to_signed(int(line.rc.value), 12)
+            assert rc == centre - 1, "dy=%d curve=%d: rc=%d expected %d" % (dy, curve, rc, centre - 1)
 
 
 @cocotb.test(skip=GL)

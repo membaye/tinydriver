@@ -35,12 +35,16 @@ module audio (
     output reg        audio_out
 );
 
-  // Frames of chirp left: 7 on the event, counting down to 0.
-  reg [2:0] chirp_t;
+  // Frames of chirp left: 7 on the event, counting down to 0 and stopping
+  // there.  What it subtracts is its own enable -- 1 on a frame tick while it
+  // is running, 0 otherwise -- so it needs no hold multiplexer.
+  reg  [2:0] chirp_t;
+  wire       chirp_dec = frame_tick && (chirp_t != 3'd0);
 
   always @(posedge clk) begin
-    if (!rst_n)          chirp_t <= 3'd0;
-    else if (frame_tick) chirp_t <= chirp ? 3'd7 : (chirp_t != 3'd0) ? chirp_t - 3'd1 : 3'd0;
+    if (!rst_n)                   chirp_t <= 3'd0;
+    else if (frame_tick && chirp) chirp_t <= 3'd7;
+    else                          chirp_t <= chirp_t - {2'd0, chirp_dec};
   end
 
   wire noise      = vc[2] ^ (vc[3] & sec_div[0]) ^ (vc[5] & sec_div[1]) ^ (vc[1] & sec_div[2]);

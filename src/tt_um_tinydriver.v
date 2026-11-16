@@ -28,15 +28,18 @@
  * Reset is synchronous and active low.  Registers that hold game or control
  * state are reset; pure datapath registers that are always loaded before
  * they are read are not (see each module header), which saves one gate per
- * flip-flop on a tile where every gate counts.
+ * flip-flop on a tile where every gate counts.  Most of the game state gets
+ * its reset for nothing: the frame strobes are held high during reset, and
+ * the frame update already has a branch that loads the power-up state (see
+ * game_state.v).
  *
  * rst_n is registered on chip before it is used, as a three-stage chain
- * with one tap per group of blocks (the game group has two taps).  The pin arrives late (the flow assumes
- * 20% of the clock period of external delay) and fans out to ~120
- * flip-flops; three smaller trees that start at flip-flops keep reset off
- * the critical path.  The groups enter and leave reset 1, 2 and 3 clocks
- * after the pin; nothing depends on that order, because the game only
- * moves on frame_tick, hundreds of thousands of clocks later.
+ * with one tap per group of blocks.  The pin arrives late (the flow assumes
+ * 20% of the clock period of external delay); three small trees that start
+ * at flip-flops keep reset off the critical path.  The groups enter and
+ * leave reset 1, 2 and 3 clocks after the pin; nothing depends on that
+ * order, because the game only moves on frame_tick, hundreds of thousands
+ * of clocks later.
  */
 
 `default_nettype none
@@ -65,18 +68,13 @@ module tt_um_tinydriver (
   // ----------------------------------------------------------------- reset
   // A chain, not three parallel copies: identical parallel flip-flops would
   // be merged back into one by synthesis, with the whole fan-out.
-  reg rst_t_n;   // video timing, line engine, renderer           (~34 flip-flops)
-  reg rst_g_n;   // game control state and its frame strobe       (~38)
-  reg rst_gb;    // game odo, lfsr, score and their strobe -- active high (~33)
-  reg rst_c_n;   // controls, gamepad receiver and audio          (~24)
+  reg rst_t_n;   // video timing, colour output and the two frame strobes
+  reg rst_g_n;   // game state: ~30 gates, not one per flip-flop (see game_state.v)
+  reg rst_c_n;   // gamepad receiver and audio
 
-  // rst_gb is the inverse of rst_g_n on exactly the same clocks: a second
-  // copy that synthesis cannot merge with the first, because its input is
-  // inverted.
   always @(posedge clk) begin
     rst_t_n <= rst_n;
     rst_g_n <= rst_t_n;
-    rst_gb  <= ~rst_t_n;
     rst_c_n <= rst_g_n;
   end
 
@@ -96,26 +94,29 @@ module tt_um_tinydriver (
   );
 
   // First clock of vertical blanking (480, 0): the whole game advances here.
-  // Decoded one clock early, at (479, 799), and registered: it enables ~70
+  // Decoded one clock early, at (479, 799), and registered: it steers ~70
   // flip-flops, and that fan-out tree should start at a flip-flop rather
   // than at a 20-bit compare.
   //
-  // Two copies, each enabling about half of the game state: frame_tick for
-  // the control state (reset by rst_g_n), frame_tick_b for odo, lfsr and
-  // score (reset by rst_gb).  The second is held inverted so that synthesis
-  // cannot merge the two back into one flip-flop with the whole fan-out.
+  // Two copies, each serving about half of the game state: frame_tick for
+  // the control state, frame_tick_b for odo, lfsr and score.  The second is
+  // held inverted so that synthesis cannot merge the two back into one
+  // flip-flop with the whole fan-out.
+  //
+  // Both are also high on every clock that the game is in reset, which is
+  // what lets game_state take its reset through the frame update instead of
+  // through a gate on every flip-flop.  They are set from rst_t_n, one stage
+  // up the chain, so they rise and fall on the same clocks as rst_g_n.  No
+  // real frame can be due as reset ends: the video counters left reset one
+  // clock earlier, at (0, 0).
   wire frame_due = (pix_y == 10'd479) && (pix_x == 10'd799);
+  wire tick_next = frame_due | !rst_t_n;      // a frame, or reset
   reg  frame_tick;
   reg  frame_tick_bn;
 
   always @(posedge clk) begin
-    if (!rst_g_n) frame_tick <= 1'b0;
-    else          frame_tick <= frame_due;
-  end
-
-  always @(posedge clk) begin
-    if (rst_gb) frame_tick_bn <= 1'b1;
-    else        frame_tick_bn <= !frame_due;
+    frame_tick    <=  tick_next;
+    frame_tick_bn <= !tick_next;
   end
 
   wire frame_tick_b = !frame_tick_bn;
@@ -135,7 +136,7 @@ module tt_um_tinydriver (
   );
 
   // ------------------------------------------------------------ frame path
-  wire [11:0] odo;
+  wire [3:0]  odo_phase;
   wire [8:0]  player_x;
   wire        curve_neg;
   wire [3:0]  curve_mag;
@@ -150,7 +151,6 @@ module tt_um_tinydriver (
   ) u_game (
       .clk       (clk),
       .rst_n     (rst_g_n),
-      .rst_b     (rst_gb),
       .frame_tick(frame_tick),
       .frame_tick_b(frame_tick_b),
       .btn_left  (btn_left),
@@ -158,7 +158,7 @@ module tt_um_tinydriver (
       .btn_accel (btn_accel),
       .btn_brake (btn_brake),
       .btn_start (btn_start),
-      .odo       (odo),
+      .odo_phase (odo_phase),
       .player_x  (player_x),
       .curve_neg (curve_neg),
       .curve_mag (curve_mag),
@@ -188,22 +188,20 @@ module tt_um_tinydriver (
   // ------------------------------------------------------------- line path
   wire [11:0] rc;
   wire [8:0]  rw;
-  wire        band_l, road_l;
+  wire        band_l;
 
   line_engine u_line (
       .clk      (clk),
-      .rst_n    (rst_t_n),
-      .pix_x    (pix_x),
+      .slot_no  (pix_x[5:4]),
       .pix_x_next(pix_x_next),
       .pix_y    (pix_y),
       .player_x (player_x),
       .curve_neg(curve_neg),
       .curve_mag(curve_mag),
-      .odo_phase(odo[7:3]),
+      .odo_phase(odo_phase),
       .rc       (rc),
       .rw       (rw),
-      .band_l   (band_l),
-      .road_l   (road_l)
+      .band_l   (band_l)
   );
 
   // ------------------------------------------------------------ pixel path
@@ -221,7 +219,6 @@ module tt_um_tinydriver (
       .rc        (rc),
       .rw        (rw),
       .band_l    (band_l),
-      .road_l    (road_l),
       .game_over(game_over),
       .crashing (crashing),
       .braking  (btn_brake),   // tail lights follow the (synchronised) brake button directly
@@ -234,6 +231,6 @@ module tt_um_tinydriver (
   // TinyVGA Pmod order: {hsync, B0, G0, R0, vsync, B1, G1, R1}
   assign uo_out = {hsync, rgb[0], rgb[2], rgb[4], vsync, rgb[1], rgb[3], rgb[5]};
 
-  wire _unused_ok = &{ena, uio_in, odo[11:8], odo[2:0], 1'b0};
+  wire _unused_ok = &{ena, uio_in, 1'b0};
 
 endmodule

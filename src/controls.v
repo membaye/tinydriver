@@ -15,6 +15,10 @@
  * full 40 ns cycle to settle before anything depends on it.  (Debounce is
  * free for the same reason: nothing is sampled more often than 60 Hz.)
  *
+ * Register without reset: raw.  It is a copy of the pins, one clock old, and
+ * needs no other starting value: while the chip is in reset the game ignores
+ * the buttons, and no car pixel is on screen to show the brake.
+ *
  * Once a gamepad frame has been received the raw pins are ignored entirely.
  * The Pmod leaves ui_in[3:0] and ui_in[7] unconnected, and a floating input
  * must not be able to steer the car.
@@ -35,10 +39,7 @@ module controls (
 
   reg [4:0] raw;   // {start, brake, accel, right, left}
 
-  always @(posedge clk) begin
-    if (!rst_n) raw <= 5'd0;
-    else        raw <= {ui_in[7], ui_in[3:0]};
-  end
+  always @(posedge clk) raw <= {ui_in[7], ui_in[3:0]};        // synchroniser: no reset needed
 
   wire p_left, p_right, p_accel, p_brake, p_start, present;
 
