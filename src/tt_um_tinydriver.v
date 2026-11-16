@@ -243,6 +243,7 @@ module tt_um_tinydriver (
       .rst_n     (rst_t_n),
       .pix_x     (pix_x),
       .wrap_next (pix_x_next[9] & pix_x_next[8]),
+      .side_next (pix_x_next[7] ^ pix_x_next[6]),
       .pix_y     (pix_y_px),
       .active    (active),
       .rc        (rc),

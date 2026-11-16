@@ -43,7 +43,7 @@
  * dark grass colour (those pixels fall through to the branches that are
  * already there).  Only lit rock has a colour of its own.
  *
- * Registers without reset: wrap, d and d_far, rewritten on every clock.
+ * Registers without reset: wrap, side, d and d_far, rewritten on every clock.
  *
  * Time of day follows the time extensions, a tribute to Night Driver: you
  * drive until it is night.  Each extension (every 200 points) moves it on:
@@ -77,6 +77,7 @@ module renderer #(
     input  wire        rst_n,
     input  wire [9:0]  pix_x,
     input  wire        wrap_next,   // hc will be 768..799 at the next clock
+    input  wire        side_next,   // hc[7] ^ hc[6] at the next clock: the right half of the car's window
     input  wire [9:0]  pix_y,
     input  wire        active,
     input  wire [11:0] rc,          // road centre - 1
@@ -249,11 +250,21 @@ module renderer #(
   // 24 x 8 cells of 8 x 8 px, centred on x = 320, in a 32-column window at
   // x 192..447 (columns 4..27 are the car).  pix_x - 192 only changes bits
   // 9:6, so the column is {pix_x[7:6] + 1, pix_x[5:3]}; the row is pix_y[5:3].
+  //
+  // The column's top bit, pix_x[7] ^ pix_x[6], says which half of the window
+  // this is, and it mirrors both the column and the pixel within the cell:
+  // seven loads.  It is taken from hc_next and registered.  As a gate on the
+  // counter it shared its net with everything else that wanted that XOR
+  // (the mountains' shading, and the end-of-line decode that synthesis
+  // built on it), the net needed a fan-out buffer, and with that buffer in
+  // front of them the car and the line counter both missed the slow corner.
+  reg        side;                                               // the right half of the window
+  always @(posedge clk) side <= side_next;                       // a decode of hc: no reset needed
   wire       in_car = (pix_x[9:6] >= 4'd3) && (pix_x[9:6] <= 4'd6) && (pix_y[9:6] == 4'd6);   // y 384..447
-  wire [4:0] scol   = {pix_x[7:6] + 2'd1, pix_x[5:3]};          // 0..31, 8 px per column
+  wire [3:0] scol   = {~pix_x[6], pix_x[5:3]};                   // column within the half: low bits of the sum
   wire [2:0] srow   = pix_y[5:3];                                // 0..7,  8 px per row
-  wire [3:0] hcol   = scol[4] ? ~scol[3:0] : scol[3:0];          // mirror about the centre line
-  wire [2:0] sub_x  = pix_x[2:0] ^ {3{scol[4]}};                 // pixel within the cell, mirrored likewise
+  wire [3:0] hcol   = scol ^ {4{side}};                          // mirror about the centre line
+  wire [2:0] sub_x  = pix_x[2:0] ^ {3{side}};                    // pixel within the cell, mirrored likewise
   wire       car_on;
   wire [1:0] car_code;
   wire       car_lamp;
