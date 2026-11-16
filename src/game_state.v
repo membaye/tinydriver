@@ -68,6 +68,7 @@ module game_state #(
     input  wire        rst_n,        // low: the frame update loads the power-up state
     input  wire        frame_tick,   // one clock per frame, and every clock while rst_n is low
     input  wire        frame_tick_b, // a second copy of frame_tick, for odo, lfsr and score
+    input  wire        frame_step,   // one clock per frame and low in reset: steps the counters
     input  wire        btn_left,
     input  wire        btn_right,
     input  wire        btn_accel,
@@ -137,7 +138,7 @@ module game_state #(
   // top four addend bits: one adder goes both ways.
   wire       curve_gt   = ({~curve[4], curve[3:0]} >                       // offset binary:
                            {~curve_target[4], curve_target[3:0]});         //   curve is above its target
-  wire       ease       = frame_tick && (fc[1:0] == 2'b00)                 // every 4th frame ...
+  wire       ease       = frame_step && (fc[1:0] == 2'b00)                 // every 4th frame ...
                                      && (curve != curve_target);           // ... until it arrives
   wire [4:0] curve_step = {{4{ease && curve_gt}}, ease};                   // -1 if above, else +1; 0 if not easing
 
@@ -156,7 +157,7 @@ module game_state #(
   // choose what it adds.  The pedals work while a game is on and the car is
   // not held in a crash; otherwise, and between frames, the adder adds 0.
   // (A crash, the end of the game and a new game load speed directly, below.)
-  wire       drive      = frame_tick && !game_over && !crashing;
+  wire       drive      = frame_step && !game_over && !crashing;
   wire [5:0] speed_step =
       !drive    ? 6'd0
     : btn_brake ? ((speed[5:1] != 5'd0) ? 6'b111110                 // -2 per frame ...
@@ -236,8 +237,8 @@ module game_state #(
   // +19 if the second ticks on the same frame.  No cap is needed: 200 points
   // take at least 27 s even at top speed, so secs is at most 33 at the first
   // extension and never more than 53 after any of them.
-  wire       secs_dec  = frame_tick && sec_tick && !secs_zero;  // the countdown stops at 0
-  wire       secs_ext  = frame_tick && ext;
+  wire       secs_dec  = frame_step && sec_tick && !secs_zero;  // the countdown stops at 0
+  wire       secs_ext  = frame_step && ext;
   wire [5:0] secs_step = secs_ext ? {3'b010, !secs_dec, secs_dec, secs_dec}   // +20 (010100) or +19 (010011)
                                   : {6{secs_dec}};                           // -1 (111111) or 0
 
@@ -245,8 +246,10 @@ module game_state #(
 
   always @(posedge clk) begin
     // The counters: stepped on every clock, by zero unless it is a frame tick.
-    sec_div <= (frame_tick && sec_tick) ? 6'd0                  // 59 -> 0
-                                        : sec_div + {5'd0, frame_tick};
+    // They take the strobe from frame_step, which is low in reset: every one
+    // of them is loaded outright in reset (below), so the step does not count.
+    sec_div <= (frame_step && sec_tick) ? 6'd0                  // 59 -> 0
+                                        : sec_div + {5'd0, frame_step};
     secs    <= secs  + secs_step;
     speed   <= speed + speed_step;
     curve   <= curve + curve_step;

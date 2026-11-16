@@ -64,7 +64,7 @@
  *   far field  y 160..175, and a plain verge y 176..183: the road is too far
  *              away there to draw cleanly
  *   road       y 184..479
- *   car        y 384..447, x 224..415              24 x 8 cells of 8 px, in a 256 x 64 window at (192, 384)
+ *   car        y 392..447, x 224..415              24 x 8 cells of 8 px, in a 256 x 64 window at (192, 384); the top row is empty
  */
 
 `default_nettype none
@@ -253,49 +253,54 @@ module renderer #(
   wire [4:0] scol   = {pix_x[7:6] + 2'd1, pix_x[5:3]};          // 0..31, 8 px per column
   wire [2:0] srow   = pix_y[5:3];                                // 0..7,  8 px per row
   wire [3:0] hcol   = scol[4] ? ~scol[3:0] : scol[3:0];          // mirror about the centre line
+  wire [2:0] sub_x  = pix_x[2:0] ^ {3{scol[4]}};                 // pixel within the cell, mirrored likewise
   wire       car_on;
   wire [1:0] car_code;
+  wire       car_lamp;
 
   car_sprite u_car (
       .row (srow),
       .col (hcol),
+      .px  (sub_x),
+      .py  (pix_y[2:0]),
       .on  (car_on),
-      .code(car_code)
+      .code(car_code),
+      .lamp(car_lamp)
   );
 
   wire car = in_car && car_on;
 
   // UW on the number plate, yellow on black, California style.  The plate is
-  // car cells (rows 4..5, columns 10..13: x 304..335, y 416..431) plus a 2 px
-  // rim on each side (x 302..337).  The rim is the outer 2 px of the cells
-  // next to it, found with the pixel-within-cell mirrored like the column,
-  // so one test covers both sides.  In rows 4..5 the plate is the only black
-  // on the car, so the letters are just a
-  // yellow-or-black choice inside the car's black colour.  They are 2 x 2 px
-  // font pixels, 20 x 12 px at (310, 418), centred on the car.  Every font
-  // pixel starts on an even x and y, so the font column is {~pix_x[4],
-  // pix_x[3:1]} (x - 304 is pix_x[4:0] with bit 4 flipped) and the row is
-  // pix_y[3:1]: the offsets are folded into the constants, no arithmetic.
+  // four car cells: rows 4..5, columns 14..15 and their mirror images (x
+  // 304..335, y 416..431).  The letters are 2 x 2 px font pixels, 20 x 12 px
+  // at (310, 418), centred on the car.  Every font pixel starts on an even x
+  // and y, so the font column is {~pix_x[4], pix_x[3:1]} (x - 304 is
+  // pix_x[4:0] with bit 4 flipped) and the row is pix_y[3:1]: the offsets
+  // are folded into the constants, no arithmetic.
   //   rows 1..3   #..#.#...#        U, gap, W
   //   rows 4..5   #..#.#.#.#
   //   row  6      ####..#.#.
-  // In a crash the plate inverts (black on yellow) in step with the body's flash.
-  wire        on_plate = (srow[2:1] == 2'b10);                        // rows 4..5: the only black there is the plate
-  wire [2:0]  lr       = pix_y[3:1];                                  // 2-px font rows; letters on 1..6
-  wire [15:0] uw_row   = ((lr >= 3'd1) && (lr <= 3'd3)) ? 16'h1148 :
-                         ((lr == 3'd4) || (lr == 3'd5)) ? 16'h1548 :
-                         (lr == 3'd6)                   ? 16'h0A78 : 16'h0000;
-  wire        uw       = on_plate && uw_row[{~pix_x[4], pix_x[3:1]}];
-  wire [1:0]  msub     = pix_x[2:1] ^ {2{scol[4]}};                   // pixel pair within the cell, mirrored
-  wire        rim      = on_plate && (hcol == 4'd13) && (msub == 2'b11);
-  wire [1:0]  code     = rim ? 2'd2 : car_code;
+  // In a crash the plate inverts (black on yellow) in step with the body's
+  // flash.  The plate's cells are black in the sprite, so the letters are a
+  // yellow-or-black choice inside the car's black colour.
+  wire        plate  = (srow[2:1] == 2'b10) && (hcol[3:1] == 3'b111);  // rows 4..5, columns 14..15
+  wire [2:0]  lr     = pix_y[3:1];                                    // 2-px font rows; letters on 1..6
+  wire [15:0] uw_row = ((lr >= 3'd1) && (lr <= 3'd3)) ? 16'h1148 :
+                       ((lr == 3'd4) || (lr == 3'd5)) ? 16'h1548 :
+                       (lr == 3'd6)                   ? 16'h0A78 : 16'h0000;
+  wire        ink    = plate && (uw_row[{~pix_x[4], pix_x[3:1]}] ^ flash);   // yellow: a letter, or in a crash its background
   reg  [5:0] c_car;
 
+  // Seven colours from four codes.  White, yellow and orange differ only in
+  // G0 and blue, so the crash flash and the corner lamp are variations of
+  // the body, not entries of their own: the body is white and flashes
+  // orange, the lamp is orange and flashes yellow, so that it stays visible.
   always @(*) begin
-    case (code)
-      2'd0:    c_car = flash ? C_ORANGE : C_WHITE;               // body: flashes in a crash
-      2'd1:    c_car = flash ? C_WHITE : C_GREY;                 // wing and struts: flash white in a crash
-      2'd2:    c_car = (uw ^ (flash & on_plate)) ? C_YELLOW : C_BLACK;   // plate and letters (inverted in a crash), gap, tyres
+    case (car_code)
+      2'd0:    c_car = car_lamp ? (flash ? C_YELLOW : C_ORANGE)  // corner lamp
+                                : (flash ? C_ORANGE : C_WHITE);  // body: flashes in a crash
+      2'd1:    c_car = flash ? C_ORANGE : C_GREY;                // lower body and exhaust: flash with the body
+      2'd2:    c_car = ink ? C_YELLOW : C_BLACK;                 // plate and letters; slot, panel, valance, tyres
       default: c_car = braking ? C_RED : C_DARKRED;              // tail lights
     endcase
   end

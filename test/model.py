@@ -22,22 +22,26 @@ def grey(lvl):
     return (lvl << 4) | (lvl << 2) | lvl
 
 
-# W body (orange in a crash), G grey, K black, T tail light (red when braking)
+# W body (orange in a crash), w wing (the lower 4 px of the cell), G grey (orange in a crash),
+# K black, T tail light (red when braking), L corner lamp (orange, yellow in a crash), E exhaust
 CAR = [
-    "....WWWWWWWWWWWWWWWW....",   # roof
-    ".GGGGGGGGGGGGGGGGGGGGGG.",   # rear wing
-    "..WWWGWKKKKKKKKKKWGWWW..",   # deck, wing struts, dark gap under the wing
+    "........................",
+    "..wwwwwwwwwwwwwwwwwwww..",   # rear wing
+    "..WKKKKKKKKKKKKKKKKKKW..",   # wing supports, dark slot under the wing
     "WWWWWWWWWWWWWWWWWWWWWWWW",   # body
-    "WTTTTWWWWWKKKKWWWWWTTTTW",   # tail lights, number plate (black)
-    "WWWWWWWWWWKKKKWWWWWWWWWW",   # number plate
-    "WWWWWWWWWWWWWWWWWWWWWWWW",   # bumper
+    "WLTTTKKKKKKKKKKKKKKTTTLW",   # corner lamps, tail lights, black panel, number plate
+    "GGGGGGGGGGKKKKGGGGGGGGGG",   # lower body, number plate
+    "GGGGKKKEEKKKKKKEEKKKGGGG",   # valance, exhausts
     "KKKKK..............KKKKK",   # tyres
 ]
 assert all(len(r) == 24 and r == r[::-1] for r in CAR)
+# Outer corners cut at 45 degrees, as (row, column from the outer edge): the
+# wing and the body at the top of the cell, the tyre at the bottom.
+CAR_CUT_TOP, CAR_CUT_BOTTOM = {(1, 2), (3, 0)}, {(7, 0)}
 # UW on the black plate (x 304..335, y 416..431), yellow, in 2 x 2 px font
 # pixels: 20 x 12 px at (310, 418), so it is centred on the car.
 UW_X0, UW_Y0 = 310, 418
-PLATE_X0, PLATE_X1 = 302, 338       # the plate: car cells 10..13 plus a 2 px rim each side, rows 4..5
+PLATE_X0, PLATE_X1 = 304, 336       # the plate: car cells 10..13, rows 4..5
 SUN_X0, SUN_Y0 = 448, 32            # sun / moon: 4 x 4 cells of 8 px, corners cut
 SUN_COLOUR = [(3, 3, 0), (3, 2, 0), (3, 1, 0), (2, 2, 2)]   # day, golden hour, dusk, night (the moon)
 UW_FONT = ["#..#.#...#", "#..#.#...#", "#..#.#...#", "#..#.#.#.#", "#..#.#.#.#", "####..#.#."]   # U, gap, W
@@ -319,6 +323,44 @@ def scenery_at(x, y):
     return ("snow" if snow else "rock") + ("_lit" if lit else "")
 
 
+def car_at(g, x, y):
+    """The car's colour at a pixel, or None where the car is not."""
+    if not (CAR_X0 <= x < CAR_X0 + 24 * CAR_CELL and CAR_Y0 <= y < CAR_Y0 + 8 * CAR_CELL):
+        return None
+    row, col = (y - CAR_Y0) // CAR_CELL, (x - CAR_X0) // CAR_CELL
+    side = col if col < 12 else 23 - col                           # column, counted from the outer edge
+    sx = (x - CAR_X0) % CAR_CELL                                   # pixel within the cell ...
+    sx = sx if col < 12 else CAR_CELL - 1 - sx                     # ... counted from the outer side
+    sy = (y - CAR_Y0) % CAR_CELL                                   # ... and from the top
+    flash = g.crashing and g.fc2                                   # the car flashes in a crash
+    ch = CAR[row][col]
+    if ch == ".":
+        return None
+    if (row, side) in CAR_CUT_TOP and sx + sy < 7:                 # a corner cut away
+        return None
+    if (row, side) in CAR_CUT_BOTTOM and sx < sy:
+        return None
+    if row in (4, 5) and PLATE_X0 <= x < PLATE_X1:                 # the number plate
+        letter = (UW_X0 <= x < UW_X0 + 20 and UW_Y0 <= y < UW_Y0 + 12 and
+                  UW_FONT[(y - UW_Y0) // 2][(x - UW_X0) // 2] == "#")
+        return YELLOW if letter != flash else BLACK                # inverted in step with the flash
+    if ch == "w":
+        return (ORANGE if flash else WHITE) if sy >= 4 else None   # a thin wing
+    if ch == "W":
+        return ORANGE if flash else WHITE
+    if ch == "G":
+        return ORANGE if flash else grey(2)
+    if ch == "E":                                                  # exhaust: 4 px high
+        return (ORANGE if flash else grey(2)) if 2 <= sy < 6 else BLACK
+    if ch in "TL" and sy in (0, 7):                                # the lamps are 6 px high, set in the panel
+        return BLACK
+    if ch == "T":
+        return RED if g.braking else DARKRED
+    if ch == "L":
+        return YELLOW if flash else ORANGE
+    return BLACK
+
+
 def pixel(g, rows, x, y):
     """Colour of one pixel, from the spec: first match wins."""
     P = PALETTE[phase_of(g)]
@@ -337,22 +379,9 @@ def pixel(g, rows, x, y):
     if not g.game_over and BAR_Y0 <= y < BAR_Y1 and BAR_X0 <= x < BAR_X0 + 8 * g.secs:
         return RED if g.secs < 10 else WHITE
     # car
-    if CAR_X0 <= x < CAR_X0 + 24 * CAR_CELL and CAR_Y0 <= y < CAR_Y0 + 8 * CAR_CELL:
-        row, col = (y - CAR_Y0) // CAR_CELL, (x - CAR_X0) // CAR_CELL
-        if row in (4, 5) and PLATE_X0 <= x < PLATE_X1:             # the number plate
-            letter = (UW_X0 <= x < UW_X0 + 20 and UW_Y0 <= y < UW_Y0 + 12 and
-                      UW_FONT[(y - UW_Y0) // 2][(x - UW_X0) // 2] == "#")
-            inverted = g.crashing and g.fc2                         # flips in step with the body's flash
-            return YELLOW if letter != inverted else BLACK
-        ch = CAR[(y - CAR_Y0) // CAR_CELL][(x - CAR_X0) // CAR_CELL]
-        if ch == "T":
-            return RED if g.braking else DARKRED
-        if ch == "G":
-            return WHITE if (g.crashing and g.fc2) else grey(2)     # the spoiler flashes white
-        if ch == "K":
-            return BLACK
-        if ch == "W":
-            return ORANGE if (g.crashing and g.fc2) else WHITE      # the car flashes in a crash
+    c = car_at(g, x, y)
+    if c is not None:
+        return c
     # sun / moon
     if SUN_X0 <= x < SUN_X0 + 32 and SUN_Y0 <= y < SUN_Y0 + 32:
         cx, cy = (x - SUN_X0) // 8, (y - SUN_Y0) // 8

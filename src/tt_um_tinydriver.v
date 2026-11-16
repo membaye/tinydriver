@@ -124,14 +124,26 @@ module tt_um_tinydriver (
   // up the chain, so they rise and fall on the same clocks as rst_g_n.  No
   // real frame can be due as reset ends: the video counters left reset one
   // clock earlier, at (0, 0).
+  //
+  // frame_step is a third copy, for the counters that step by a gated
+  // addend (speed, curve, secs, sec_div): there the strobe stands in front
+  // of an adder, not of a multiplexer.  The two copies above have some
+  // thirty loads each, which the tool spreads over up to three fan-out
+  // buffers in a chain, and whichever adder ended up behind the third had
+  // the slowest path on the chip (2.7 ns to spare).  This copy has six
+  // loads and needs no buffer.  It is not held high in reset -- reset loads
+  // those counters outright, overriding the step -- so it is a different
+  // function from the other two and synthesis cannot merge it with them.
   wire frame_due = (pix_y == 10'd479) && (pix_x == 10'd799);
   wire tick_next = frame_due | !rst_t_n;      // a frame, or reset
   reg  frame_tick;
   reg  frame_tick_bn;
+  reg  frame_step;
 
   always @(posedge clk) begin
     frame_tick    <=  tick_next;
     frame_tick_bn <= !tick_next;
+    frame_step    <=  frame_due;
   end
 
   wire frame_tick_b = !frame_tick_bn;
@@ -168,6 +180,7 @@ module tt_um_tinydriver (
       .rst_n     (rst_g_n),
       .frame_tick(frame_tick),
       .frame_tick_b(frame_tick_b),
+      .frame_step(frame_step),
       .btn_left  (btn_left),
       .btn_right (btn_right),
       .btn_accel (btn_accel),
