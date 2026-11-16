@@ -174,9 +174,9 @@ module renderer #(
   // 31 rows.  Which one applies depends on x alone, and the boundaries are
   // where the fold hands over from one peak to the next: 192 and 448.
   wire       x_c0  = pix_x[7] & pix_x[6];                             // x 192..255 of every 256
-  wire       small = pix_x[9] | (pix_x[8] & x_c0);                    // x >= 448: the right peak
-  wire       tall  = pix_x[8] | x_c0;                                 // x >= 192: the middle peak, if not small
-  wire       rock  = mtn && r[7] && (r[6] || (!small && (r[5] || tall)));
+  wire       minor = pix_x[9] | (pix_x[8] & x_c0);                    // x >= 448: the right peak
+  wire       tall  = pix_x[8] | x_c0;                                 // x >= 192: the middle peak, if not minor
+  wire       rock  = mtn && r[7] && (r[6] || (!minor && (r[5] || tall)));
   wire       lit   = pix_x[7] ^ pix_x[6];                             // x 64..191 of every 256: right of a ridge
 
   // alt is the row's height above the horizon: rw[6:1] is 63 - alt (bit 0
