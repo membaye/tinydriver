@@ -6,7 +6,7 @@
  * region, so it contains comparisons and lookups only.  For each pixel it
  * asks, in priority order,
  *
- *   score digit?  time bar?  car?  sky / far field / road
+ *   score digit?  time bar?  car?  sun?  sky and scenery / far field / road
  *
  * and registers six colour bits.  The output register lags pix_x/pix_y by
  * one clock, exactly like hsync/vsync in vga_timing.
@@ -15,6 +15,33 @@
  * With d the distance from the centre, d < rw - rw/8 is road, d < rw is
  * kerb, anything further out is grass.  Kerbs and
  * grass alternate in depth bands (band_l), which is the motion cue.
+ *
+ * Scenery.  The 64 rows above the horizon hold a mountain range and, in
+ * front of it, a treeline.  Neither has a datapath of its own:
+ *
+ *   mountains  are the road stage run on sky rows.  There the line engine
+ *              makes rw = 510 - 2*alt (alt = rows above the horizon) and a
+ *              centre that ignores the road, and this module folds the
+ *              distance every 256 pixels instead of once.  rw - d is then
+ *              large exactly inside a triangle of slope 2:1 around each
+ *              centre: three peaks, at x = 64, 320 and 576, from one
+ *              subtraction that was already there.  Demanding more of
+ *              rw - d left and right of the middle peak makes those two
+ *              lower.
+ *   snow       is alt compared with a line that two XORs of x step up and
+ *              down.
+ *   shading    is two bits of x: the face right of each ridge is lit.
+ *   treeline   is two rows of firs 16 px apart, the back row offset by 8.
+ *              A fir is the distance from its trunk compared with a width
+ *              that grows a pixel a row and steps back two every fourth
+ *              row, which is the serrated outline; a hash of the column
+ *              makes some firs shorter.
+ *
+ * The colours are borrowed.  Shadowed rock is the zenith sky colour, snow
+ * in shadow the horizon sky colour (the sky band multiplexer with other
+ * selects); the front firs are the far-field colour and the back firs the
+ * dark grass colour (those pixels fall through to the branches that are
+ * already there).  Only lit rock has a colour of its own.
  *
  * Registers without reset: wrap, d and d_far, rewritten on every clock.
  *
@@ -31,8 +58,11 @@
  *   time bar   y 16..23,  x 64 .. 64 + 8*secs      8 px per second, white, red under 10 s
  *   score      y 32..51,  x 64..111                3 digits, 16 px pitch
  *   sky        y 0..159 in three bands (y 0..63, 64..127, 128..159)
+ *   mountains  y 96..159, peaks at x 64, 320 and 576: 47, 63 and 31 px high
+ *   treeline   y 128..159
  *   sun / moon y 32..63,  x 448..479                32 px, corners cut
- *   far field  y 160..183, where the road is too far away to draw cleanly
+ *   far field  y 160..175, and a plain verge y 176..183: the road is too far
+ *              away there to draw cleanly
  *   road       y 184..479
  *   car        y 384..447, x 224..415              24 x 8 cells of 8 px, in a 256 x 64 window at (192, 384)
  */
@@ -50,7 +80,7 @@ module renderer #(
     input  wire [9:0]  pix_y,
     input  wire        active,
     input  wire [11:0] rc,          // road centre - 1
-    input  wire [8:0]  rw,          // road half-width: this row's dy
+    input  wire [8:0]  rw,          // road half-width: this row's dy; 510 - 2*alt on sky rows
     input  wire        band_l,
     input  wire        game_over,
     input  wire        crashing,
@@ -94,7 +124,21 @@ module renderer #(
   // centre - x - 1 on the left.  The road is therefore symmetric about
   // centre - 1/2.  The half-width never exceeds 319, so a distance of 512 or
   // more is off the road however far it is: bits 10 and 9 share a flip-flop.
-  wire [10:0] d_n = e_n[10:0] ^ {11{e_n[11]}};                  // next pixel's distance from the centre
+  //
+  // On a mountain row the low eight bits are folded about bit 7 instead of
+  // the sign: the distance to the nearest of a row of centres 256 pixels
+  // apart, 0..127 in d[6:0] with d[7] = 0.  It is one multiplexer, and it
+  // splits the sign's eleven loads into two nets of eight and four.
+  //
+  // The mountain rows are y 96..159, the top three bits of an eight-bit y
+  // being 011 or 100.  They are decoded from the line counter, not from rw:
+  // rw has no reset, and the first line after reset is drawn before it has
+  // been loaded.  (That line is sky whatever rw holds.)
+  wire        in_sky = !pix_y[9] && !pix_y[8] && !(pix_y[7] && (pix_y[6] || pix_y[5]));   // y < 160
+  wire        mtn    = in_sky && (pix_y[7] || (pix_y[6] && pix_y[5]));                    // y 96..159
+  wire        fold   = mtn ? e_n[7] : e_n[11];                  // which half of the period, or the sign
+  wire [10:0] d_n    = {e_n[10:8] ^ {3{e_n[11]}},               // next pixel's distance from the centre,
+                        e_n[7:0]  ^ {8{fold}}};                 // or from the nearest peak
   reg  [8:0]  d;                                                // this pixel's distance, if under 512
   reg         d_far;                                            // this pixel is 512 or more from the centre
 
@@ -104,16 +148,67 @@ module renderer #(
   end
 
   // ------------------------------------------------------------------ road
+  // Below the horizon the first 24 rows (dy 0..23, y 160..183) have no road:
+  // it is too narrow there to draw without aliasing.  The first 16 are the
+  // far field and the last 8 a verge in the dark grass colour.  rw is dy,
+  // so the tests need no row decode of their own.  "plain" rows -- the verge
+  // and the mountain rows -- are painted by the grass branch at the end of
+  // the chain with the road and the bands switched off.
+  wire       near0   = (rw[8:5] == 4'd0);                       // dy < 32
+  wire       far     = near0 && !rw[4];                         // dy 0..15
+  wire       verge   = near0 && rw[4] && !rw[3];                // dy 16..23
+  wire       plain   = mtn || verge;
+  wire       band    = band_l && !plain;                        // light grass band
+
   // r = rw - d: positive and non-zero inside the kerb's outer edge; the
   // kerb is the last rw/8 of it, so road is r > rw/8 (d < rw - rw/8).
   wire [9:0] r       = {1'b0, rw} - {1'b0, d};                  // bit 9 is the borrow: d > rw
-  wire       on_kerb = !d_far && !r[9] && (r[8:0] != 9'd0);     // d < rw: road or kerb
+  wire       on_kerb = !plain && !d_far && !r[9] && (r[8:0] != 9'd0);   // d < rw: road or kerb
   wire       on_road = on_kerb && ((r[8:6] != 3'd0) || (r[5:0] > rw[8:3]));   // r > rw/8 (rw/8 <= 39)
 
-  // Below the horizon the first 24 rows (dy 0..23, y 160..183) are the far
-  // field: the road is too narrow there to draw without aliasing.  rw is dy,
-  // so the test needs no row decode of its own.
-  wire       far     = (rw < 9'd24);
+  // --------------------------------------------------------------- scenery
+  // Mountains.  On a mountain row rw[7:0] is 254 - 2*alt and d is 0..127, so
+  // the low byte of r never borrows: it is 254 - 2*alt - d.  Bit 7 says
+  // 2*alt + d <= 126, a triangle 63 rows high and 126 px to each side.
+  // With bit 6 or 5 as well it is <= 94, 47 rows high; with bit 6, <= 62,
+  // 31 rows.  Which one applies depends on x alone, and the boundaries are
+  // where the fold hands over from one peak to the next: 192 and 448.
+  wire       x_c0  = pix_x[7] & pix_x[6];                             // x 192..255 of every 256
+  wire       small = pix_x[9] | (pix_x[8] & x_c0);                    // x >= 448: the right peak
+  wire       tall  = pix_x[8] | x_c0;                                 // x >= 192: the middle peak, if not small
+  wire       rock  = mtn && r[7] && (r[6] || (!small && (r[5] || tall)));
+  wire       lit   = pix_x[7] ^ pix_x[6];                             // x 64..191 of every 256: right of a ridge
+
+  // alt is the row's height above the horizon: rw[6:1] is 63 - alt (bit 0
+  // is not needed).  The snow line is at alt 44, and 2 or 4 rows lower where
+  // two XORs of x say so, in blocks 4 px wide.
+  wire [5:1] alt   = ~rw[6:2];
+  wire       sn_a  = pix_x[5] ^ pix_x[3];                             // lower the line to 42 ...
+  wire       sn_b  = pix_x[4] ^ pix_x[2];                             // ... or to 40
+  wire       snow  = alt[5] && (alt[4] || (alt[3] && (alt[2] || (sn_a && (alt[1] || sn_b)))));
+
+  // Treeline: the 32 rows above the horizon, where rw[6] is set, numbered
+  // downward by rw[5:1].  Firs stand 16 px apart; u is the distance from the
+  // trunk, 0..7, by folding x[3:0] about its middle.  A fir is "u < width",
+  // and the width is row/4 + row%4: a pixel wider on each row, and two back
+  // on every fourth, which is the serrated outline.  It is a function of the
+  // row alone, so the adder is shared by every fir and sits still for a
+  // whole line.
+  //
+  // Short firs: a hash of the column adds 4 to u, which is the same fir
+  // seen through a narrower window, its tip ten rows lower.  The back row
+  // is the same test on the mirrored u, so its trunks stand in the front
+  // row's gaps; there the hash adds 2, and it is x[4] ^ x[3], the one bit
+  // that is the same on both sides of a column boundary: every other fir.
+  wire       pines = mtn & rw[6];                                     // rows 128..159
+  wire [3:0] width = {1'b0, rw[5:3]} + {2'b00, rw[2:1]};              // 0..10
+  wire [2:0] u     = pix_x[2:0] ^ {3{!pix_x[3]}};                     // 7..0, 0..7 across 16 px
+  wire       sh_f  = pix_x[4] ^ pix_x[6] ^ pix_x[7];                  // front row: a short fir in this column
+  wire       sh_b  = pix_x[4] ^ pix_x[3];                             // back row: this fir is short
+  wire [3:0] u_f   = {1'b0,  u} + {1'b0, sh_f, 2'b00};                // u, or u + 4
+  wire [3:0] u_b   = {1'b0, ~u} + {2'b00, sh_b, 1'b0};                // 7 - u, or 9 - u
+  wire       front = pines && (u_f < width);
+  wire       back  = pines && (u_b < width);
 
   // ----------------------------------------------------------- time of day
   // Half the hundreds digit is the number of extensions so far: score[10:9]
@@ -130,15 +225,23 @@ module renderer #(
   wire [5:0] c_grass0 = phase[1] ? (phase[0] ? 6'b000000 : 6'b000100) : (phase[0] ? 6'b001000 : 6'b001000);
   wire [5:0] c_grass1 = phase[1] ? (phase[0] ? 6'b000100 : 6'b001000) : (phase[0] ? 6'b011000 : 6'b001100);
 
-  wire in_sky = !pix_y[9] && !pix_y[8] && !(pix_y[7] && (pix_y[6] || pix_y[5]));   // y < 160
-
   // Sun by day, moon at night: 4 x 4 cells of 8 px with the corners cut, in
   // the aligned window x 448..479, y 32..63, so the decode is bit slices.
   wire       sun   = (pix_x[9:5] == 5'd14) && (pix_y[9:5] == 5'd1)
                    && !(((pix_x[4:3] == 2'd0) || (pix_x[4:3] == 2'd3)) && ((pix_y[4:3] == 2'd0) || (pix_y[4:3] == 2'd3)));
   //                                    moon          dusk          golden        day
   wire [5:0] c_sun = phase[1] ? (phase[0] ? 6'b101010 : 6'b110100) : (phase[0] ? 6'b111000 : 6'b111100);
-  wire [5:0] c_sky = pix_y[7] ? c_sky2 : pix_y[6] ? c_sky1 : c_sky0;
+
+  // The sky is three bands.  Rock in shadow takes the top band's colour
+  // whatever the row, and snow in shadow the bottom band's (all snow is in
+  // the middle band, so it never meets its own colour): the scenery only
+  // changes the selects.  Lit rock is the one colour made for it, and it is
+  // wiring: grey by day, then brown, crimson and, by moonlight, dark purple.
+  wire       day    = (phase == 2'd0);
+  wire       golden = (phase == 2'd1);
+  wire [5:0] c_rock = {!night, night, day, golden, day, !day};        // 101010 100101 100001 010001
+  wire [5:0] c_sky  = (rock ? snow : pix_y[7]) ? c_sky2
+                    : (!rock && pix_y[6])      ? c_sky1 : c_sky0;
 
   // -------------------------------------------------------------------- car
   wire flash = crashing & fc2;                                   // the car flashes orange in a crash
@@ -226,6 +329,13 @@ module renderer #(
   wire star = (ENABLE_STARS != 0) && night
            && (pix_x[2:0] == 3'd5) && (pix_y[2:0] == 3'd3) && (star_h == 6'd37);
 
+  // What a sky pixel shows.  The firs are not sky: the front row is the far
+  // field come up over the horizon, and the back row falls through to the
+  // last branch below, which on a plain row is the dark grass colour.  The
+  // mountains hide the stars; lit snow is white.
+  wire sky_px = in_sky && !front && !back;
+  wire white  = rock ? (lit && snow) : star;
+
   // --------------------------------------------------------------- output
 
   always @(posedge clk) begin
@@ -235,11 +345,11 @@ module renderer #(
     else if (tbar)    rgb <= (secs < 6'd10) ? C_RED : C_WHITE;
     else if (car)     rgb <= c_car;
     else if (sun)     rgb <= c_sun;
-    else if (in_sky)  rgb <= star ? C_WHITE : c_sky;
-    else if (far)     rgb <= c_far;
+    else if (sky_px)  rgb <= white ? C_WHITE : (rock && lit) ? c_rock : c_sky;
+    else if (far || front) rgb <= c_far;
     else if (on_road) rgb <= C_ROAD;
     else if (on_kerb) rgb <= band_l ? C_RED : C_WHITE;
-    else              rgb <= band_l ? c_grass1 : c_grass0;
+    else              rgb <= band ? c_grass1 : c_grass0;
   end
 
 endmodule

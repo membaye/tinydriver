@@ -47,7 +47,8 @@ def rgb6(r, g, b):
     return (r << 4) | (g << 2) | b
 
 
-ROAD_Y0 = HORIZON + DY_MIN          # first road row (184); 160..183 is the far field
+ROAD_Y0 = HORIZON + DY_MIN          # first road row (184); 160..175 is the far field, 176..183 the verge
+VERGE_Y0 = HORIZON + 16
 
 # Handling.  These are the chip's values; a playtest script can override them to
 # try a change by feel before it goes into the RTL.
@@ -274,6 +275,50 @@ def star_at(x, y):
     return False
 
 
+# ---------------------------------------------------------------- scenery
+# Mountains and a treeline in the 64 rows above the horizon.  The shapes are
+# the ones the hardware gets almost for nothing (see renderer.v); the model
+# states them as geometry.
+MOUNTAIN_ROWS = 64                  # y 96..159
+PEAK_PITCH = 256                    # peaks at x = 64, 320, 576 (less the ridge jitter)
+ROCK_LIT = [(2, 2, 2), (2, 1, 1), (2, 0, 1), (1, 0, 1)]   # day, golden hour, dusk, night
+
+
+def ridge(y):
+    """x of the ridge of the middle peak on row y: 313..320.  It wanders with
+    three bits of the number of the line above, which roughens the slopes."""
+    p = y - 1
+    return 313 + (((p >> 2) & 1) << 2 | ((p >> 4) & 1) << 1 | (p & 1))
+
+
+def scenery_at(x, y):
+    """What stands at a sky pixel: None, 'front' or 'back' (firs), 'rock',
+    'rock_lit', 'snow' or 'snow_lit'."""
+    alt = HORIZON - 1 - y                               # rows above the horizon
+    if not 0 <= alt < MOUNTAIN_ROWS:
+        return None
+    if alt < 32:                                        # the treeline, y 128..159
+        row = 31 - alt                                  # 0 at the top
+        width = (row >> 2) + (row & 3)                  # a fir widens 1 px a row, and steps back 2 every 4th row
+        u = (x & 7) if (x & 8) else 7 - (x & 7)         # distance from the trunk, firs 16 px apart
+        col = x >> 4
+        short_f = (col ^ (col >> 2) ^ (col >> 3)) & 1   # front row: a hash of the column picks the short firs
+        short_b = ((x >> 3) ^ col) & 1                  # back row: every other fir is short
+        if u + 4 * short_f < width:
+            return "front"
+        if (7 - u) + 2 * short_b < width:               # the back row stands in the front row's gaps
+            return "back"
+    d = (x - ridge(y)) % PEAK_PITCH                     # distance to the nearest ridge
+    if d >= PEAK_PITCH // 2:
+        d = PEAK_PITCH - 1 - d
+    if 2 * alt + d > (94 if x < 192 else 126 if x < 448 else 62):   # slope 2:1; peaks 47, 63 and 31 rows high
+        return None
+    lit = ((x >> 6) ^ (x >> 7)) & 1                     # the face right of each ridge
+    a, b = ((x >> 3) ^ (x >> 5)) & 1, ((x >> 2) ^ (x >> 4)) & 1
+    snow = alt >= 44 - (0, 0, 2, 4)[a << 1 | b]         # a ragged snow line
+    return ("snow" if snow else "rock") + ("_lit" if lit else "")
+
+
 def pixel(g, rows, x, y):
     """Colour of one pixel, from the spec: first match wins."""
     P = PALETTE[phase_of(g)]
@@ -315,11 +360,26 @@ def pixel(g, rows, x, y):
             return rgb6(*SUN_COLOUR[phase_of(g)])
     # sky, far field, road
     if y < HORIZON:
+        what = scenery_at(x, y)
+        if what == "front":                             # the firs in front: the far field's colour
+            return rgb6(*P["far"])
+        if what == "back":                              # the firs behind them: dark grass
+            return rgb6(*P["g0"])
+        if what == "snow_lit":
+            return WHITE
+        if what == "snow":                              # snow in shadow: the horizon sky colour
+            return rgb6(*P["sky2"])
+        if what == "rock_lit":
+            return rgb6(*ROCK_LIT[phase_of(g)])
+        if what == "rock":                              # rock in shadow: the zenith sky colour
+            return rgb6(*P["sky0"])
         if night and star_at(x, y):
             return WHITE
         return rgb6(*(P["sky2"] if y >= 128 else P["sky1"] if y >= 64 else P["sky0"]))
-    if y < ROAD_Y0:
+    if y < VERGE_Y0:
         return rgb6(*P["far"])
+    if y < ROAD_Y0:                                     # a plain strip between the far field and the bands
+        return rgb6(*P["g0"])
     c, w, k, band = rows[y]
     d = x - c if x >= c else c - x - 1
     if d < k:

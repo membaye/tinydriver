@@ -231,13 +231,27 @@ async def test_gamepad(dut):
 
 @cocotb.test(skip=GL)
 async def test_divider(dut):
-    """Every road row, both divisions, and what is built from them.  The
+    """Every road row, both divisions, and what is built from them; then the
+    mountain rows, which reuse the same registers.  The
     quotient has no register of its own: it is collected in rc[9:0], the bend
     already inverted when the curve is negative, and at hc 672 the road centre
     is written over it."""
     await start(dut)
     vga, line = dut.user_project.u_vga, dut.user_project.u_line
     await tick(dut, 800)                                     # one whole line, so that every line register is loaded
+    # Sky rows first: there the same registers describe the mountains.  The
+    # half-width is twice the (negative) dy and the centre is the ridge,
+    # whatever the curve.
+    for vc in (0, 37, 94, 95, 126, 127, 157, 158):
+        for curve in (0, 15, -15):
+            game(dut).curve.value = curve & 31
+            vga.vc.value = vc                                # this line prepares row vc + 1
+            vga.hc.value = 639
+            await tick(dut, 34)                              # past hc 672
+            assert int(line.rw.value) == (2 * (vc - 159)) & 511, "sky rw, line %d" % vc
+            assert int(line.rc.value) == model.ridge(vc + 1) - 1, "sky rc, line %d curve %d" % (vc, curve)
+    vga.vc.value = 159                                       # the line before the first road row ...
+    await tick(dut, 2)                                       # ... leaves the accumulator at the road's start value
     for dy in range(24, 320):
         for curve in (0, 1, 7, 15, -1, -7, -15):
             odo = (dy * 37 + curve) & 0x7FF                  # sweep the band phase as well
