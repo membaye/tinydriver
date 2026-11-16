@@ -21,7 +21,8 @@
  * there is no multiplier anywhere in the line path.  The work is laid out
  * in three 16-clock slots at the start of blanking:
  *
- *   hc 640      rw <= dy of the next row (twice dy above the horizon); step acc
+ *   hc 640      rw <= dy of the next row (twice dy above the horizon; written
+ *               again, unchanged, at 656 and 672); step acc
  *               (the player offset, below)
  *               load 16          hc 641..650  shift -> rc[9:0] = 16384/dy, z = rc[9:1]
  *   hc 656      band_l <= bit 3 of (z + odometer phase)
@@ -108,9 +109,11 @@ module line_engine (
   //
   // step has a flip-flop of its own because an 18-bit subtraction starts at
   // it (the accumulator, below); decoded from slot and the counter it would
-  // arrive behind the counter's fan-out buffers.  Elsewhere the slot number
-  // comes straight from the counter (slot_no = hc[5:4]), because nothing
-  // deep comes after it.
+  // arrive behind the counter's fan-out buffers.  For the same reason it
+  // drives the accumulator and nothing else: with rw's nine enables on it as
+  // well, two fan-out buffers stood in front of the subtraction and the path
+  // had 0.8 ns to spare.  Elsewhere the slot number comes straight from the
+  // counter (slot_no = hc[5:4]), because nothing deep comes after it.
   wire win_n     = (pix_x_next[9:5] == 5'b10100);                                 // 640..671: slots 0 and 1
   wire win2_n    = (pix_x_next[9:4] == 6'b101010);                                // 672..687: slot 2
   wire nib_run_n = (pix_x_next[3:0] != 4'd0) && (pix_x_next[3:0] <= 4'd10);       // low nibble 1..10
@@ -137,10 +140,15 @@ module line_engine (
   // horizon that is the road's half-width.  Above it dy is negative and is
   // doubled: rw = 510 - 2*alt, alt being the row's height above the horizon
   // (see "Mountains" in the header).  On line 159 dy is 0 either way.
+  //
+  // It has to be loaded at hc 640, after the last visible pixel and before
+  // the first division.  It is loaded in all three slots: the line counter
+  // does not move during blanking, so the second and third loads write the
+  // value that is already there, and the enable needs no decode of its own.
   wire [8:0] dy = pix_y[8:0] - 9'd159;
 
   always @(posedge clk) begin                                   // datapath only: no reset needed
-    if (step) rw <= above ? {dy[7:0], 1'b0} : dy;
+    if (slot) rw <= above ? {dy[7:0], 1'b0} : dy;
   end
 
   // ------------------------------------------------ player offset accumulator
