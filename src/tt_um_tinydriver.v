@@ -25,8 +25,9 @@
  *   ui_in[2] THROTTLE  ui_in[6] PMOD_DATA    uo_out[2] B1   uo_out[6] B0
  *   ui_in[3] BRAKE     ui_in[7] START        uo_out[3] VSYNC uo_out[7] HSYNC
  *
- * Reset is synchronous and active low.  Registers that hold game or control
- * state are reset; pure datapath registers that are always loaded before
+ * Reset is active low, and synchronous everywhere except the two video
+ * counters (see vga_timing.v).  Registers that hold game or control state
+ * are reset; pure datapath registers that are always loaded before
  * they are read are not (see each module header), which saves one gate per
  * flip-flop on a tile where every gate counts.  Most of the game state gets
  * its reset for nothing: the frame strobes are held high during reset, and
@@ -68,12 +69,19 @@ module tt_um_tinydriver (
   // ----------------------------------------------------------------- reset
   // A chain, not three parallel copies: identical parallel flip-flops would
   // be merged back into one by synthesis, with the whole fan-out.
-  reg rst_t_n;   // video timing, colour output and the two frame strobes
+  reg rst_t_n;   // sync outputs, colour output and the two frame strobes
   reg rst_g_n;   // game state: ~30 gates, not one per flip-flop (see game_state.v)
   reg rst_c_n;   // gamepad receiver and audio
 
+  // rst_v_n is the asynchronous reset of the two video counters (see
+  // vga_timing.v).  It has the same input as rst_t_n and so the same value;
+  // it has its own name because a net should not be both an asynchronous
+  // reset and ordinary data.  Synthesis may merge the two, which is fine.
+  reg rst_v_n;
+
   always @(posedge clk) begin
     rst_t_n <= rst_n;
+    rst_v_n <= rst_n;
     rst_g_n <= rst_t_n;
     rst_c_n <= rst_g_n;
   end
@@ -86,6 +94,7 @@ module tt_um_tinydriver (
   vga_timing u_vga (
       .clk    (clk),
       .rst_n  (rst_t_n),
+      .arst_n (rst_v_n),
       .hc     (pix_x),
       .vc     (pix_y),
       .hsync  (hsync),

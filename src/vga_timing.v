@@ -27,13 +27,29 @@
  *
  * Register without reset: vc_n.  It is rewritten on every clock from the
  * line counter, which is reset.
+ *
+ * hc and vc are the only registers on the chip with an asynchronous reset:
+ * they use the library's reset flip-flop instead of a gate in front of an
+ * ordinary one.  Every other register is cleared or loaded through logic
+ * that is steered by these two counters, so they are the one place where
+ * reset has to work whatever state the flip-flops wake up in -- and a reset
+ * made of gates did not, in gate-level simulation.  Synthesis is free to
+ * rearrange such a reset together with the logic behind it, and one run
+ * turned vc[0] into "not ((vc0 and a) or (not vc0 and b))" with the reset
+ * inside both a and b.  That is the right function, but a simulator that
+ * starts vc0 at X cannot evaluate "X or not X", so vc stayed X for ever.  A
+ * reset pin on the flip-flop itself cannot be rearranged.  arst_n comes from
+ * a flip-flop, so it still ends on a clock edge; it only starts one clock
+ * sooner.  hsync, vsync and the colours keep their synchronous reset, so no
+ * video pin can show the difference.
  */
 
 `default_nettype none
 
 module vga_timing (
     input  wire       clk,
-    input  wire       rst_n,
+    input  wire       rst_n,   // synchronous reset for hsync and vsync
+    input  wire       arst_n,  // the same reset, used asynchronously by hc and vc
     output reg  [9:0] hc,      // clock within the line, 0..799
     output reg  [9:0] vc,      // line within the frame, 0..524
     output reg        hsync,   // active low, registered
@@ -60,15 +76,21 @@ module vga_timing (
   assign hc_next = h_last ? 10'd0 : hc + 10'd1;
   wire [9:0] vc_next = h_last ? (v_last ? 10'd0 : vc + 10'd1) : vc;
 
-  always @(posedge clk) begin
-    if (!rst_n) begin
-      hc    <= 10'd0;
-      vc    <= 10'd0;
-      hsync <= 1'b1;
-      vsync <= 1'b1;
+  always @(posedge clk or negedge arst_n) begin
+    if (!arst_n) begin
+      hc <= 10'd0;
+      vc <= 10'd0;
     end else begin
       hc <= hc_next;
       vc <= vc_next;
+    end
+  end
+
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      hsync <= 1'b1;
+      vsync <= 1'b1;
+    end else begin
       hsync <= ~((hc >= H_SYNC0) && (hc <= H_SYNC1));
       vsync <= ~((vc >= V_SYNC0) && (vc <= V_SYNC1));
     end

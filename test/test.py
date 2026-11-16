@@ -78,6 +78,25 @@ async def tick(dut, n=1):
     await ClockCycles(dut.clk, n, rising=False)
 
 
+LINE, FRAME = 800, 800 * 525
+
+
+async def wait_while(dut, level, sync, limit):
+    """Clock for as long as `sync` (hsync or vsync) reads `level`, and return
+    how many clocks that was.  It fails, rather than waits for ever, if the
+    sync bit is undefined or does not change within `limit` clocks: in a
+    gate-level run an X on a sync pin reads as 0, and a plain while loop on
+    it never ends."""
+    n = 0
+    while sync(dut) == level:
+        bit = str(dut.uo_out.value).lower()[0 if sync is hsync else 4]
+        assert bit in "01", "%s is undefined (%s): uo_out = %s" % (sync.__name__, bit, dut.uo_out.value)
+        assert n < limit, "%s stayed %d for more than %d clocks" % (sync.__name__, level, limit)
+        await FallingEdge(dut.clk)
+        n += 1
+    return n
+
+
 async def wait_for_frame_start(dut, settle=False):
     """Return when the NEXT falling edge will show pixel (0, 0).
 
@@ -85,16 +104,11 @@ async def wait_for_frame_start(dut, settle=False):
     settle=True an extra frame is skipped so that a frame tick is guaranteed
     to have sampled the inputs as they are now, wherever we are in the frame."""
     if settle:
-        while vsync(dut) == 0:
-            await FallingEdge(dut.clk)
-        while vsync(dut) == 1:
-            await FallingEdge(dut.clk)
-        while vsync(dut) == 0:
-            await FallingEdge(dut.clk)
-    while vsync(dut) == 1:
-        await FallingEdge(dut.clk)
-    while vsync(dut) == 0:
-        await FallingEdge(dut.clk)
+        await wait_while(dut, 0, vsync, FRAME)
+        await wait_while(dut, 1, vsync, FRAME)
+        await wait_while(dut, 0, vsync, FRAME)
+    await wait_while(dut, 1, vsync, FRAME)
+    await wait_while(dut, 0, vsync, FRAME)
     # uo_out now shows (0, 492); lines 492..524 remain before (0, 0)
     await tick(dut, 33 * 800 - 1)
 
@@ -131,29 +145,15 @@ async def test_reset(dut):
 @cocotb.test()
 async def test_vga_timing(dut):
     await start(dut)
-    while hsync(dut) == 1:
-        await FallingEdge(dut.clk)
-    low = 0
-    while hsync(dut) == 0:
-        await FallingEdge(dut.clk)
-        low += 1
-    period = low
-    while hsync(dut) == 1:
-        await FallingEdge(dut.clk)
-        period += 1
+    await wait_while(dut, 1, hsync, LINE)
+    low = await wait_while(dut, 0, hsync, LINE)
+    period = low + await wait_while(dut, 1, hsync, LINE)
     assert low == 96, "hsync low for %d clocks, expected 96" % low
     assert period == 800, "line is %d clocks, expected 800" % period
 
-    while vsync(dut) == 1:
-        await FallingEdge(dut.clk)
-    low = 0
-    while vsync(dut) == 0:
-        await FallingEdge(dut.clk)
-        low += 1
-    period = low
-    while vsync(dut) == 1:
-        await FallingEdge(dut.clk)
-        period += 1
+    await wait_while(dut, 1, vsync, FRAME)
+    low = await wait_while(dut, 0, vsync, FRAME)
+    period = low + await wait_while(dut, 1, vsync, FRAME)
     assert low == 2 * 800, "vsync low for %d clocks, expected 1600" % low
     assert period == 800 * 525, "frame is %d clocks, expected 420000" % period
 

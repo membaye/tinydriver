@@ -126,11 +126,14 @@ module line_engine (
   end
 
   // --------------------------------------------------------------- divider
-  wire [4:0] div_init = second ? {1'b0, curve_mag} : 5'd16;     // |curve|*1024, or 16384
+  // The divider is loaded at the start of every slot: 16 (for 16384), then
+  // |curve| (for |curve|*1024), then 0.  The third load parks it.  Zero
+  // shifted is still zero, so the remainder -- which has no enable -- sits
+  // still for the rest of the line instead of dividing on, and its nine
+  // flip-flops and subtractor stop toggling.
+  wire [4:0] div_init = {slot_no == 2'd0, curve_mag & {4{second}}};
   wire       qbit;                                              // one quotient bit per clock, MSB first
 
-  // The divider is loaded at the start of every slot.  The third load starts
-  // a division that nobody collects, which is cheaper than excluding it.
   depth_divider u_div (
       .clk (clk),
       .load(slot),

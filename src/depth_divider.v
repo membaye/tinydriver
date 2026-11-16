@@ -18,8 +18,9 @@
  * divider is nine flip-flops and one subtractor.
  *
  * The remainder steps on every clock that is not a load -- there is no run
- * enable to pay for.  After the tenth bit it carries on dividing zeros,
- * which nothing reads, until the next load starts it again.
+ * enable to pay for.  After the tenth bit it would carry on dividing zeros,
+ * so the caller stops it by loading 0: a zero remainder stays zero, and a
+ * register that does not change draws no switching power.
  *
  * Requires init < d (true for every road row: d >= 24 > 16 >= init) and
  * d held stable while the caller is collecting bits.  rem < d <= 319
