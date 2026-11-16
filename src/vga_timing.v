@@ -17,6 +17,16 @@
  * hsync and vsync are registered, so they lag hc/vc by one clock.  The
  * colour outputs in the renderer are registered the same way, so sync and
  * colour arrive at the pins aligned.
+ *
+ * vc[5:4] exist twice.  Those two row bits are read all over the chip -- the
+ * car and font rows, the HUD windows, the sun and the stars as well as the
+ * counter's own logic -- and with 19 and 16 loads they were the start of the
+ * slowest path in the design, behind two levels of fan-out buffers.  vc_n is
+ * a second copy for the renderer alone, so each copy drives about half.  It
+ * is kept inverted so that synthesis cannot merge it back into vc.
+ *
+ * Register without reset: vc_n.  It is rewritten on every clock from the
+ * line counter, which is reset.
  */
 
 `default_nettype none
@@ -29,7 +39,8 @@ module vga_timing (
     output reg        hsync,   // active low, registered
     output reg        vsync,   // active low, registered
     output wire       active,  // hc < 640 && vc < 480
-    output wire [9:0] hc_next  // the value hc takes at the next clock (wraps 799 -> 0)
+    output wire [9:0] hc_next, // the value hc takes at the next clock (wraps 799 -> 0)
+    output reg  [5:4] vc_n     // ~vc[5:4]: the renderer's own copy of the two busiest row bits
 );
 
   localparam [9:0] H_ACTIVE = 10'd640;
@@ -62,6 +73,8 @@ module vga_timing (
       vsync <= ~((vc >= V_SYNC0) && (vc <= V_SYNC1));
     end
   end
+
+  always @(posedge clk) vc_n <= ~vc_next[5:4];                // a copy of vc: no reset needed
 
   assign active = (hc < H_ACTIVE) && (vc < V_ACTIVE);
 

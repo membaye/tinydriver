@@ -16,7 +16,7 @@
  * kerb, anything further out is grass.  Kerbs and
  * grass alternate in depth bands (band_l), which is the motion cue.
  *
- * Registers without reset: d and d_far, rewritten on every clock.
+ * Registers without reset: wrap, d and d_far, rewritten on every clock.
  *
  * Time of day follows the time extensions, a tribute to Night Driver: you
  * drive until it is night.  Each extension (every 200 points) moves it on:
@@ -46,6 +46,7 @@ module renderer #(
     input  wire        clk,
     input  wire        rst_n,
     input  wire [9:0]  pix_x,
+    input  wire        wrap_next,   // hc will be 768..799 at the next clock
     input  wire [9:0]  pix_y,
     input  wire        active,
     input  wire [11:0] rc,          // road centre - 1
@@ -80,8 +81,11 @@ module renderer #(
   // two bits above the counter, makes it -1.  That takes no decoder.  Bits 9
   // and 8 are both set only at hc 768..799, all of it blanking, and 799 is
   // the only one of those clocks whose result reaches a visible pixel -- so
-  // "bits 9 and 8" serves as "hc is 799".
-  wire        wrap    = pix_x[9] & pix_x[8];                    // hc 768..799; only 799 matters
+  // "bits 9 and 8" serves as "hc is 799".  It is taken from hc_next and
+  // registered, so the subtraction below starts at a flip-flop with five
+  // loads rather than behind the fan-out buffers of two counter bits.
+  reg wrap;                                                     // hc 768..799; only 799 matters
+  always @(posedge clk) wrap <= wrap_next;                      // a decode of hc: no reset needed
   wire [11:0] x_ahead = {wrap, wrap, pix_x[9:8],                // pix_x as it is, or at 799 ...
                          pix_x[7:5] | {3{wrap}}, pix_x[4:0]};   // ... -1: pixel 0 of the next line
   wire [11:0] e_n     = x_ahead - rc;                           // next x - centre

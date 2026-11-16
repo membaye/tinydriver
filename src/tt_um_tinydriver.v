@@ -80,6 +80,7 @@ module tt_um_tinydriver (
 
   // ---------------------------------------------------------------- timing
   wire [9:0] pix_x, pix_y, pix_x_next;
+  wire [5:4] pix_y_n;
   wire       hsync, vsync, active;
 
   vga_timing u_vga (
@@ -90,8 +91,13 @@ module tt_um_tinydriver (
       .hsync  (hsync),
       .vsync  (vsync),
       .active (active),
-      .hc_next(pix_x_next)
+      .hc_next(pix_x_next),
+      .vc_n   (pix_y_n)
   );
+
+  // The renderer's view of the row: the same number as pix_y, with bits 5:4
+  // taken from their second copy (see vga_timing.v).
+  wire [9:0] pix_y_px = {pix_y[9:6], ~pix_y_n, pix_y[3:0]};
 
   // First clock of vertical blanking (480, 0): the whole game advances here.
   // Decoded one clock early, at (479, 799), and registered: it steers ~70
@@ -214,7 +220,8 @@ module tt_um_tinydriver (
       .clk       (clk),
       .rst_n     (rst_t_n),
       .pix_x     (pix_x),
-      .pix_y     (pix_y),
+      .wrap_next (pix_x_next[9] & pix_x_next[8]),
+      .pix_y     (pix_y_px),
       .active    (active),
       .rc        (rc),
       .rw        (rw),
