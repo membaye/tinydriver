@@ -278,7 +278,9 @@ async def test_divider(dut):
 @cocotb.test(skip=GL)
 async def test_gameplay(dut):
     """Jump straight to each frame tick and compare every state register
-    with the model over 2000 frames of random driving."""
+    with the model over 2000 frames of random driving.  The jump is to
+    (798, 479): line_end is decoded from hc 798 and registered, and the frame
+    strobes are built from it, so the update lands three clocks later."""
     await start(dut)
     g = model.Game()
     rnd = random.Random(42)
@@ -288,9 +290,9 @@ async def test_gameplay(dut):
             btn = [int(rnd.random() < p) for p in (0.35, 0.35, 0.8, 0.15, 0.05)]
         left, right, accel, brake, st = btn
         dut.ui_in.value = (st << 7) | (brake << 3) | (accel << 2) | (right << 1) | left
-        dut.user_project.u_vga.hc.value = 799
-        dut.user_project.u_vga.vc.value = 479
-        await tick(dut, 2)                                   # sync stage, then frame_tick
+        dut.user_project.u_vga.hc.value = 798                # the end of the line is a flip-flop,
+        dut.user_project.u_vga.vc.value = 479                # set from 798: start one clock back
+        await tick(dut, 3)                                   # line_end (and the sync stage), frame_tick, update
         g.frame(left, right, accel, brake, st)
         gs = game(dut)
         got = dict(
@@ -316,9 +318,9 @@ async def test_attract(dut):
 
     async def tick_frame(buttons=0):
         dut.ui_in.value = buttons
-        dut.user_project.u_vga.hc.value = 799
+        dut.user_project.u_vga.hc.value = 798
         dut.user_project.u_vga.vc.value = 479
-        await tick(dut, 2)
+        await tick(dut, 3)
 
     assert int(gs.game_over.value) == 1 and int(gs.secs.value) == 0, "must power up in attract"
     odo0 = int(gs.odo.value)
@@ -400,9 +402,9 @@ async def test_extension(dut):
             steer = rnd.choice((0, 0, 1, 2))
             left, right = int(steer == 1), int(steer == 2)
             dut.ui_in.value = (1 << 2) | (right << 1) | left
-            dut.user_project.u_vga.hc.value = 799
+            dut.user_project.u_vga.hc.value = 798
             dut.user_project.u_vga.vc.value = 479
-            await tick(dut, 2)
+            await tick(dut, 3)
             before = g.secs
             g.frame(left, right, 1, 0, 0)
             exts += g.secs > before

@@ -29,9 +29,11 @@
  * counters (see vga_timing.v).  Registers that hold game or control state
  * are reset; pure datapath registers that are always loaded before
  * they are read are not (see each module header), which saves one gate per
- * flip-flop on a tile where every gate counts.  Most of the game state gets
- * its reset for nothing: the frame strobes are held high during reset, and
- * the frame update already has a branch that loads the power-up state (see
+ * flip-flop on a tile where every gate counts.  Neither are registers whose
+ * input is already at its reset value for as long as the chip is in reset
+ * (the two syncs, the audio pin).  Most of the game state gets its reset for
+ * nothing: the frame strobes are held high during reset, and the frame
+ * update already has a branch that loads the power-up state (see
  * game_state.v).
  *
  * rst_n is registered on chip before it is used, as a three-stage chain
@@ -69,14 +71,15 @@ module tt_um_tinydriver (
   // ----------------------------------------------------------------- reset
   // A chain, not three parallel copies: identical parallel flip-flops would
   // be merged back into one by synthesis, with the whole fan-out.
-  reg rst_t_n;   // sync outputs, colour output and the two frame strobes
+  reg rst_t_n;   // colour output and the two frame strobes
   reg rst_g_n;   // game state: ~30 gates, not one per flip-flop (see game_state.v)
   reg rst_c_n;   // gamepad receiver and audio
 
-  // rst_v_n is the asynchronous reset of the two video counters (see
-  // vga_timing.v).  It has the same input as rst_t_n and so the same value;
-  // it has its own name because a net should not be both an asynchronous
-  // reset and ordinary data.  Synthesis may merge the two, which is fine.
+  // rst_v_n is the asynchronous reset of the two video counters, the only
+  // reset the timing block has (see vga_timing.v).  It has the same input as
+  // rst_t_n and so the same value; it has its own name because a net should
+  // not be both an asynchronous reset and ordinary data.  Synthesis may
+  // merge the two, which is fine.
   reg rst_v_n;
 
   always @(posedge clk) begin
@@ -89,19 +92,20 @@ module tt_um_tinydriver (
   // ---------------------------------------------------------------- timing
   wire [9:0] pix_x, pix_y, pix_x_next;
   wire [5:4] pix_y_n;
-  wire       hsync, vsync, active;
+  wire       hsync, vsync, h_active, active, line_end;
 
   vga_timing u_vga (
-      .clk    (clk),
-      .rst_n  (rst_t_n),
-      .arst_n (rst_v_n),
-      .hc     (pix_x),
-      .vc     (pix_y),
-      .hsync  (hsync),
-      .vsync  (vsync),
-      .active (active),
-      .hc_next(pix_x_next),
-      .vc_n   (pix_y_n)
+      .clk     (clk),
+      .arst_n  (rst_v_n),
+      .hc      (pix_x),
+      .vc      (pix_y),
+      .hsync   (hsync),
+      .vsync   (vsync),
+      .h_active(h_active),
+      .active  (active),
+      .line_end(line_end),
+      .hc_next (pix_x_next),
+      .vc_n    (pix_y_n)
   );
 
   // The renderer's view of the row: the same number as pix_y, with bits 5:4
@@ -111,7 +115,9 @@ module tt_um_tinydriver (
   // First clock of vertical blanking (480, 0): the whole game advances here.
   // Decoded one clock early, at (479, 799), and registered: it steers ~70
   // flip-flops, and that fan-out tree should start at a flip-flop rather
-  // than at a 20-bit compare.
+  // than at a compare.  "hc is 799" is line_end, a flip-flop already, so
+  // the compare is the line number alone -- and nine bits of it: 479 + 512
+  // is past the last line, so the top bit of vc has nothing to tell apart.
   //
   // Two copies, each serving about half of the game state: frame_tick for
   // the control state, frame_tick_b for odo, lfsr and score.  The second is
@@ -134,7 +140,7 @@ module tt_um_tinydriver (
   // loads and needs no buffer.  It is not held high in reset -- reset loads
   // those counters outright, overriding the step -- so it is a different
   // function from the other two and synthesis cannot merge it with them.
-  wire frame_due = (pix_y == 10'd479) && (pix_x == 10'd799);
+  wire frame_due = line_end && (pix_y[8:0] == 9'd479);
   wire tick_next = frame_due | !rst_t_n;      // a frame, or reset
   reg  frame_tick;
   reg  frame_tick_bn;
@@ -214,7 +220,7 @@ module tt_um_tinydriver (
   );
 
   // ------------------------------------------------------------- line path
-  wire [11:0] rc;
+  wire [11:0] rc;      // road centre at hc 672, then the pixel counter (see line_engine.v)
   wire [8:0]  rw;
   wire        band_l;
 
@@ -222,6 +228,8 @@ module tt_um_tinydriver (
       .clk      (clk),
       .slot_no  (pix_x[5:4]),
       .pix_x_next(pix_x_next),
+      .h_active (h_active),
+      .line_end (line_end),
       .pix_y    (pix_y),
       .player_x (player_x),
       .curve_neg(curve_neg),
@@ -242,7 +250,6 @@ module tt_um_tinydriver (
       .clk       (clk),
       .rst_n     (rst_t_n),
       .pix_x     (pix_x),
-      .wrap_next (pix_x_next[9] & pix_x_next[8]),
       .side_next (pix_x_next[7] ^ pix_x_next[6]),
       .pix_y     (pix_y_px),
       .active    (active),

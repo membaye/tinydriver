@@ -17,7 +17,10 @@
  *   last 10 seconds   a 0.13 s beep (~980 Hz) at the start of each second
  *   otherwise         silent (an engine note was tried and taken out)
  *
- * The output is registered so the pin never glitches.
+ * The output is registered so the pin never glitches.  It has no reset of
+ * its own: reset puts the game on the attract screen on the very clock that
+ * this block's reset arrives, and keeps it there, and the attract screen is
+ * the silent branch.
  */
 
 `default_nettype none
@@ -51,9 +54,8 @@ module audio (
   wire chirp_tone = chirp_t[2] ? vc[4] : vc[3];                  // 7..4 low, 3..1 high
   wire beep       = (secs < 6'd10) && (sec_div[5:3] == 3'd0);  // first 8 frames of each second
 
-  always @(posedge clk) begin
-    if (!rst_n)                audio_out <= 1'b0;
-    else if (game_over)        audio_out <= 1'b0;
+  always @(posedge clk) begin                                    // silent in reset through game_over
+    if (game_over)             audio_out <= 1'b0;
     else if (crashing)         audio_out <= noise;
     else if (chirp_t != 3'd0)  audio_out <= chirp_tone;
     else if (beep)             audio_out <= vc[4];

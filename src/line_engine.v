@@ -21,32 +21,48 @@
  * there is no multiplier anywhere in the line path.  The work is laid out
  * in three 16-clock slots at the start of blanking:
  *
- *   hc 640      rw <= dy of the next row (twice dy above the horizon; written
- *               again, unchanged, at 656 and 672); step acc
- *               (the player offset, below)
+ *   hc 640      rw is dy of the next row from here on (twice dy above the
+ *               horizon); step acc (the player offset, below)
  *               load 16          hc 641..650  shift -> rc[9:0] = 16384/dy, z = rc[9:1]
  *   hc 656      band_l <= bit 3 of (z + odometer phase)
  *               load |curve|     hc 657..666  shift -> rc[9:0] = |curve|*1024/dy
  *   hc 672      rc <= road centre
+ *   hc 799      rc starts to count: one down per pixel, to the end of the row
  *
  * The offset is linear in dy, and dy grows by exactly one per row, so an
  * accumulator that subtracts player_x once per line replaces the multiply:
  * acc = 319*256 - player_x*dy, and centre's base term is just acc[17:8].
  *
- * rc holds centre - 1, not centre: the renderer tests the pixel one ahead
- * of pix_x, and the -1 lets it do that without an incrementer.  It costs
- * nothing here, because it is folded into the accumulator's start value
- * (319*256 instead of 320*256; floor((a - 256) / 256) = floor(a / 256) - 1).
+ * rc holds centre - 1, not centre: counted down by x, that is exactly the
+ * one's complement of x - centre, the form the renderer folds (see below).
+ * The -1 costs nothing, because it is folded into the accumulator's start
+ * value (319*256 instead of 320*256; floor((a - 256) / 256) = floor(a / 256)
+ * - 1).
  *
- * rc is three registers in one.  The renderer only reads it on visible
+ * rc is four registers in one.  The renderer only reads it for visible
  * pixels, so during blanking its low ten bits are free to be the divider's
  * quotient shift register: first for z, then for the bend, and at hc 672
  * the centre is built from the bend that is sitting in it and written back
  * over it.  A separate quotient register would be ten more flip-flops.
  *
- * rw is the divisor as well as the half-width.  It moves on to the next row
- * at hc 640, when the last visible pixel has gone, so the same nine
- * flip-flops serve the divider during blanking and the renderer after it.
+ * Its fourth job is the renderer's subtraction.  The renderer needs every
+ * pixel's distance from the centre, x - centre.  But x goes up by one per
+ * clock, so the difference is a count: starting from the centre, rc steps
+ * down once per pixel and holds centre - 1 - x.  That is the one's complement
+ * of x - centre, and the renderer's distance is an XOR with the sign, which
+ * gives the same answer from either.  The 12-bit subtractor that used to
+ * stand between the pixel counter and the distance register is gone, and
+ * with it a dozen loads on the busiest nets on the chip.
+ *
+ * Nor is there a decrementer.  The centre adder is needed on one clock per
+ * line.  Outside the slot strobes its first operand is all ones -- minus one
+ * -- and the carry input chooses: -1 + 0 steps rc down, -1 + 1 holds it.  So
+ * rc has no hold multiplexer either.
+ *
+ * rw is the divisor as well as the half-width.  It follows the line counter,
+ * a clock behind, and moves on to the next row at hc 640, when the last
+ * visible pixel has gone: the same nine flip-flops serve the renderer on
+ * screen and the divider in blanking.
  *
  * Road, kerbs and grass.  Every road row has its own centre and half-width,
  * so the renderer can colour road, kerb and grass with one subtraction and
@@ -68,15 +84,16 @@
  *                         are row-number bits: the ridge moves 0..7 pixels
  *                         from row to row, which roughens the slopes
  *
- * The renderer folds x - rc every 256 pixels on those rows, so one centre
+ * The renderer folds the count every 256 pixels on those rows, so one centre
  * is a whole range of peaks.  This costs a 2:1 multiplexer on rw and one
  * gate; the jitter bits replace constant bits and are chosen so that the
  * line before the first road row (159) loads the road's own start value.
  *
  * No register here has a reset.  The three strobes are decodes of the pixel
- * counter, which is reset.  rw, acc, rc, band_l and the divider's remainder
- * are loaded on every line before the next visible pixel; acc restarts on
- * every row above the horizon, long before the first road row reads it.
+ * counter, which is reset, and rw is a function of the two counters,
+ * rewritten on every clock.  acc, rc, band_l and the divider's remainder are
+ * loaded on every line before the next visible pixel; acc restarts on every
+ * row above the horizon, long before the first road row reads it.
  */
 
 `default_nettype none
@@ -85,12 +102,14 @@ module line_engine (
     input  wire        clk,
     input  wire [1:0]  slot_no,     // hc[5:4]: 0, 1, 2 in the three slots of the schedule
     input  wire [9:0]  pix_x_next,  // hc at the next clock, for the registered strobes
+    input  wire        h_active,    // hc < 640: the line is on screen
+    input  wire        line_end,    // hc == 799, from a flip-flop
     input  wire [9:0]  pix_y,
     input  wire [8:0]  player_x,    // two's complement
     input  wire        curve_neg,
     input  wire [3:0]  curve_mag,
     input  wire [3:0]  odo_phase,   // odo[6:3]
-    output reg  [11:0] rc,          // this row's road centre - 1, two's complement
+    output reg  [11:0] rc,          // road centre - 1 at hc 672, then the pixel count: centre - 1 - x for the pixel coming up
     output reg  [8:0]  rw,          // this row's dy: road half-width (outer edge of the kerb); 2*dy in the sky
     output reg         band_l       // kerb red / grass light on this row
 );
@@ -110,10 +129,9 @@ module line_engine (
   // step has a flip-flop of its own because an 18-bit subtraction starts at
   // it (the accumulator, below); decoded from slot and the counter it would
   // arrive behind the counter's fan-out buffers.  For the same reason it
-  // drives the accumulator and nothing else: with rw's nine enables on it as
-  // well, two fan-out buffers stood in front of the subtraction and the path
-  // had 0.8 ns to spare.  Elsewhere the slot number comes straight from the
-  // counter (slot_no = hc[5:4]), because nothing deep comes after it.
+  // drives the accumulator and nothing else.  Elsewhere the slot number
+  // comes straight from the counter (slot_no = hc[5:4]), because nothing
+  // deep comes after it.
   wire win_n     = (pix_x_next[9:5] == 5'b10100);                                 // 640..671: slots 0 and 1
   wire win2_n    = (pix_x_next[9:4] == 6'b101010);                                // 672..687: slot 2
   wire nib_run_n = (pix_x_next[3:0] != 4'd0) && (pix_x_next[3:0] <= 4'd10);       // low nibble 1..10
@@ -129,27 +147,30 @@ module line_engine (
   end
 
   wire second = slot_no[0];                                     // slot 1: the second division (the bend)
-  wire latch  = slot && slot_no[1];                             // hc 672: once per line
 
   // Rows 0..159 are sky.  This is the line counter, so it is true on the
   // lines that prepare rows 1..160: the sky rows and the row at the horizon.
   wire above  = (pix_y < HORIZON);
 
-  // ------------------------------------------------- the row being prepared
-  // dy of the next row: (pix_y + 1) - HORIZON, in nine bits.  Below the
-  // horizon that is the road's half-width.  Above it dy is negative and is
-  // doubled: rw = 510 - 2*alt, alt being the row's height above the horizon
-  // (see "Mountains" in the header).  On line 159 dy is 0 either way.
+  // ------------------------------------------------------ this row's dy: rw
+  // dy = row - HORIZON, and the row is the line on screen until its last
+  // visible pixel has gone (hc 640), then the line after it, which is the
+  // one the divider is about to work on.  That "+ 1" is the adder's carry
+  // input, so rw needs no strobe and no enable: it is loaded on every clock,
+  // and what is loaded only changes at hc 640.  (It is still a register.
+  // The line counter's bits are too heavily loaded to stand in front of the
+  // renderer's subtraction; rw is their copy for the two blocks that do
+  // arithmetic on the row.)
   //
-  // It has to be loaded at hc 640, after the last visible pixel and before
-  // the first division.  It is loaded in all three slots: the line counter
-  // does not move during blanking, so the second and third loads write the
-  // value that is already there, and the enable needs no decode of its own.
-  wire [8:0] dy = pix_y[8:0] - 9'd159;
+  // Above the horizon dy is negative and is doubled: rw = 510 - 2*alt, alt
+  // being the row's height above the horizon (see "Mountains" in the
+  // header).  The sign of dy says which, so the choice needs no comparator.
+  // (HORIZON is subtracted by adding its negative, a constant: an adder
+  // has one carry input, and a subtraction would have used it.)
+  wire [9:0] dy = pix_y + (10'd0 - HORIZON) + {9'd0, !h_active};   // of this row, or in blanking the next
 
-  always @(posedge clk) begin                                   // datapath only: no reset needed
-    if (slot) rw <= above ? {dy[7:0], 1'b0} : dy;
-  end
+  always @(posedge clk)                                         // a function of hc and vc: no reset needed
+    rw <= dy[9] ? {dy[7:0], 1'b0} : dy[8:0];                    // sky: twice dy.  Road: dy, at most 365
 
   // ------------------------------------------------ player offset accumulator
   // Stepped at hc 640, at the start of blanking, so that by hc 672 the
@@ -194,7 +215,7 @@ module line_engine (
       .qbit(qbit)
   );
 
-  // ------------------------------------------------------------ road centre
+  // ----------------------------------------- road centre and pixel counter
   // centre = base + bend when the road bends one way, base - bend the other.
   // Subtracting is adding the inverse plus one, so when curve_neg is set the
   // bend's quotient bits are inverted on their way into the shift register
@@ -206,13 +227,42 @@ module line_engine (
   // the carry input turns back into zero -- so the centre is the
   // accumulator alone and the mountains do not lean with the road.
   wire        qbit_in = (qbit & !above) ^ (curve_neg & second); // only the bend is signed; z is not
-  wire [11:0] centre  = {2'b00, acc[17:8]}                      // 319 - player_x*dy/256
-                      + {{2{curve_neg}}, rc[9:0]}               // + bend, or + ~bend
-                      + {11'd0, curve_neg};                     // + 1 to finish the negation
+
+  // One adder, rc + a + carry, and what it adds is the whole schedule:
+  //
+  //   a slot starts         a = the base, under the bend's sign   carry = curve_neg   rc <= base + rc
+  //   a pixel is coming up  a = -1                                carry = 0           rc <= rc - 1
+  //   otherwise             a = -1                                carry = 1           rc <= rc
+  //
+  // The first line is the centre at hc 672, when rc is the bend.  It also
+  // runs at hc 640 and 656, where the sum means nothing and does no harm: at
+  // 640 rc is spent, and at 656 the band below reads z on the same edge
+  // that overwrites it; ten quotient bits follow both times.  So the operand
+  // is switched by slot, a flip-flop, and not by a decode of the pixel
+  // counter standing in front of a twelve-bit carry chain.
+  //
+  // "A pixel is coming up" is hc 799 and hc 0..639: the renderer registers
+  // what it makes of rc, so rc runs one pixel ahead of the screen.  It is
+  // centre - 1 through the back porch, and has stepped down x + 1 times when
+  // pixel x is on screen.  (The step at hc 639 is one too many, and lands on
+  // nothing: the next thing rc holds is a quotient.)  Both halves of that
+  // test come ready-made, one from a flip-flop and one from three counter
+  // bits, and they meet the adder at its carry input: one load.
+  //
+  // While the divider runs the low ten bits take the quotient instead, and
+  // the top two are cleared, so that at hc 672 the adder finds a ten-bit
+  // bend with nothing above it and the base brings the sign extension.
+  wire        count  = line_end || h_active;                    // the pixel coming up is on screen
+  wire [11:0] rc_a   = slot ? {{2{curve_neg}}, acc[17:8]}       // 319 - player_x*dy/256, under the bend's sign
+                            : 12'hFFF;                          // -1
+  wire        rc_cin = slot ? curve_neg                         // + 1 to finish the negation
+                            : !count;                           // + 1 to cancel the -1: hold
+  wire [11:0] rc_sum = rc_a + rc + {11'd0, rc_cin};
 
   always @(posedge clk) begin                                   // datapath only: no reset needed
-    if (latch)        rc      <= centre;                        // hc 672: the bend becomes the centre
-    else if (div_run) rc[9:0] <= {rc[8:0], qbit_in};            // dividing: next quotient bit in
+    rc[11:10] <= div_run ? 2'b00 : rc_sum[11:10];               // dividing: nothing above the quotient
+    rc[9:0]   <= div_run ? {rc[8:0], qbit_in}                   // dividing: next quotient bit in
+                         : rc_sum[9:0];                         // hc 672: the bend becomes the centre; then it counts
   end
 
   // ------------------------------------------------------------ road bands

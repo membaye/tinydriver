@@ -14,7 +14,9 @@
  * Road.  Each road row has a centre and a half-width rw from the line engine.
  * With d the distance from the centre, d < rw - rw/8 is road, d < rw is
  * kerb, anything further out is grass.  Kerbs and
- * grass alternate in depth bands (band_l), which is the motion cue.
+ * grass alternate in depth bands (band_l), which is the motion cue.  The
+ * distance costs this module eleven XORs: the line engine counts it down
+ * across the row, in the register that held the centre (see line_engine.v).
  *
  * Scenery.  The 64 rows above the horizon hold a mountain range and, in
  * front of it, a treeline.  Neither has a datapath of its own:
@@ -22,7 +24,7 @@
  *   mountains  are the road stage run on sky rows.  There the line engine
  *              makes rw = 510 - 2*alt (alt = rows above the horizon) and a
  *              centre that ignores the road, and this module folds the
- *              distance every 256 pixels instead of once.  rw - d is then
+ *              count every 256 pixels instead of once.  rw - d is then
  *              large exactly inside a triangle of slope 2:1 around each
  *              centre: three peaks, at x = 64, 320 and 576, from one
  *              subtraction that was already there.  Demanding more of
@@ -43,7 +45,7 @@
  * dark grass colour (those pixels fall through to the branches that are
  * already there).  Only lit rock has a colour of its own.
  *
- * Registers without reset: wrap, side, d and d_far, rewritten on every clock.
+ * Registers without reset: side, d and d_far, rewritten on every clock.
  *
  * Time of day follows the time extensions, a tribute to Night Driver: you
  * drive until it is night.  Each extension (every 200 points) moves it on:
@@ -76,11 +78,10 @@ module renderer #(
     input  wire        clk,
     input  wire        rst_n,
     input  wire [9:0]  pix_x,
-    input  wire        wrap_next,   // hc will be 768..799 at the next clock
     input  wire        side_next,   // hc[7] ^ hc[6] at the next clock: the right half of the car's window
     input  wire [9:0]  pix_y,
     input  wire        active,
-    input  wire [11:0] rc,          // road centre - 1
+    input  wire [11:0] rc,          // the line engine's pixel count: centre - 1 - x, for the pixel coming up
     input  wire [8:0]  rw,          // road half-width: this row's dy; 510 - 2*alt on sky rows
     input  wire        band_l,
     input  wire        game_over,
@@ -103,28 +104,21 @@ module renderer #(
 
   // --------------------------------------------------- early stage (next pixel)
   // Work that is too deep for one clock is done one clock early, for the
-  // pixel coming up, and registered.  rc is centre - 1, so pix_x - rc is
-  // already (x + 1) - centre.  rc is written at hc 672, so the early stage
-  // for pixel 0 (at hc 799) always sees the current line's centre.
+  // pixel coming up, and registered.  Here that is the distance from the
+  // road centre -- and the subtraction itself is not here at all.  The line
+  // engine's rc counts down across the row, one pixel ahead of the screen,
+  // and holds centre - 1 - x for the pixel coming up.  It is centre - 1
+  // from hc 672 until the last clock of the line, so pixel 0 needs no case
+  // of its own.
   //
-  // At hc 799 the pixel coming up is pixel 0, so the operand must be -1.
-  // 799 is 11_0001_1111: OR-ing ones into its three zero bits, and into the
-  // two bits above the counter, makes it -1.  That takes no decoder.  Bits 9
-  // and 8 are both set only at hc 768..799, all of it blanking, and 799 is
-  // the only one of those clocks whose result reaches a visible pixel -- so
-  // "bits 9 and 8" serves as "hc is 799".  It is taken from hc_next and
-  // registered, so the subtraction below starts at a flip-flop with five
-  // loads rather than behind the fan-out buffers of two counter bits.
-  reg wrap;                                                     // hc 768..799; only 799 matters
-  always @(posedge clk) wrap <= wrap_next;                      // a decode of hc: no reset needed
-  wire [11:0] x_ahead = {wrap, wrap, pix_x[9:8],                // pix_x as it is, or at 799 ...
-                         pix_x[7:5] | {3{wrap}}, pix_x[4:0]};   // ... -1: pixel 0 of the next line
-  wire [11:0] e_n     = x_ahead - rc;                           // next x - centre
-
   // The distance is |x - centre| by inversion: x - centre on the right,
   // centre - x - 1 on the left.  The road is therefore symmetric about
-  // centre - 1/2.  The half-width never exceeds 319, so a distance of 512 or
-  // more is off the road however far it is: bits 10 and 9 share a flip-flop.
+  // centre - 1/2.  The count is centre - 1 - x.  Left of the centre that is
+  // the distance as it stands; right of it the count is negative and its
+  // inverse is the distance.  So the distance is the count XORed with its
+  // own sign, on both sides.  The half-width never exceeds 319, so a
+  // distance of 512 or more is off the road however far it is: bits 10 and
+  // 9 share a flip-flop.
   //
   // On a mountain row the low eight bits are folded about bit 7 instead of
   // the sign: the distance to the nearest of a row of centres 256 pixels
@@ -132,14 +126,13 @@ module renderer #(
   // splits the sign's eleven loads into two nets of eight and four.
   //
   // The mountain rows are y 96..159, the top three bits of an eight-bit y
-  // being 011 or 100.  They are decoded from the line counter, not from rw:
-  // rw has no reset, and the first line after reset is drawn before it has
-  // been loaded.  (That line is sky whatever rw holds.)
+  // being 011 or 100.  They are decoded from the line counter, not from rw,
+  // which has moved on to the next row by the time pixel 0 is folded.
   wire        in_sky = !pix_y[9] && !pix_y[8] && !(pix_y[7] && (pix_y[6] || pix_y[5]));   // y < 160
   wire        mtn    = in_sky && (pix_y[7] || (pix_y[6] && pix_y[5]));                    // y 96..159
-  wire        fold   = mtn ? e_n[7] : e_n[11];                  // which half of the period, or the sign
-  wire [10:0] d_n    = {e_n[10:8] ^ {3{e_n[11]}},               // next pixel's distance from the centre,
-                        e_n[7:0]  ^ {8{fold}}};                 // or from the nearest peak
+  wire        fold   = mtn ? rc[7] : rc[11];                    // which half of the period, or the sign
+  wire [10:0] d_n    = {rc[10:8] ^ {3{rc[11]}},                 // next pixel's distance from the centre,
+                        rc[7:0]  ^ {8{fold}}};                  // or from the nearest peak
   reg  [8:0]  d;                                                // this pixel's distance, if under 512
   reg         d_far;                                            // this pixel is 512 or more from the centre
 
