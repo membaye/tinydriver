@@ -223,26 +223,36 @@ module renderer #(
   wire [5:0] c_sky1   = phase[1] ? (phase[0] ? 6'b000001 : 6'b100010) : (phase[0] ? 6'b101011 : 6'b011011);
   wire [5:0] c_sky2   = phase[1] ? (phase[0] ? 6'b010001 : 6'b110101) : (phase[0] ? 6'b111001 : 6'b101111);
   wire [5:0] c_far    = phase[1] ? (phase[0] ? 6'b000000 : 6'b010001) : (phase[0] ? 6'b010100 : 6'b000100);
-  wire [5:0] c_grass0 = phase[1] ? (phase[0] ? 6'b000000 : 6'b000100) : (phase[0] ? 6'b001000 : 6'b001000);
-  wire [5:0] c_grass1 = phase[1] ? (phase[0] ? 6'b000100 : 6'b001000) : (phase[0] ? 6'b011000 : 6'b001100);
+  wire [5:0] c_grass0 = phase[1] ? (phase[0] ? 6'b000000 : 6'b000100) : (phase[0] ? 6'b001000 : 6'b001001);
+  wire [5:0] c_grass1 = phase[1] ? (phase[0] ? 6'b000100 : 6'b001000) : (phase[0] ? 6'b011000 : 6'b011001);
 
   // Sun by day, moon at night: 4 x 4 cells of 8 px with the corners cut, in
   // the aligned window x 448..479, y 32..63, so the decode is bit slices.
-  wire       sun   = (pix_x[9:5] == 5'd14) && (pix_y[9:5] == 5'd1)
+  // At golden hour and dusk the sun has set behind the mountains: it is shown
+  // only when the two phase bits agree (day 00, night 11).
+  wire       sun   = (phase[1] == phase[0])
+                   && (pix_x[9:5] == 5'd14) && (pix_y[9:5] == 5'd1)
                    && !(((pix_x[4:3] == 2'd0) || (pix_x[4:3] == 2'd3)) && ((pix_y[4:3] == 2'd0) || (pix_y[4:3] == 2'd3)));
-  //                                    moon          dusk          golden        day
-  wire [5:0] c_sun = phase[1] ? (phase[0] ? 6'b101010 : 6'b110100) : (phase[0] ? 6'b111000 : 6'b111100);
+  wire [5:0] c_sun = phase[1] ? 6'b101010 : 6'b111100;                // moon : sun
 
-  // The sky is three bands.  Rock in shadow takes the top band's colour
-  // whatever the row, and snow in shadow the bottom band's (all snow is in
-  // the middle band, so it never meets its own colour): the scenery only
-  // changes the selects.  Lit rock is the one colour made for it, and it is
-  // wiring: grey by day, then brown, crimson and, by moonlight, dark purple.
+  // The sky is three colours blended by a 2x2 ordered dither.  Each pixel
+  // gets a threshold 0..3 from the Bayer pattern {x0^y0, y0}; a pixel moves
+  // to the next colour once its 8-row step reaches 7 (or 15) plus that
+  // threshold, so across rows 56..79 and 120..143 the next colour takes
+  // 1/4, 2/4, then 3/4 of the pixels, and all of them after.  Rock in
+  // shadow takes the top colour whatever the row, and snow in shadow the
+  // bottom one: the scenery only changes the selects.  Lit rock is the one
+  // colour made for it, and it is wiring: grey by day, then brown, crimson
+  // and, by moonlight, dark purple.
   wire       day    = (phase == 2'd0);
   wire       golden = (phase == 2'd1);
   wire [5:0] c_rock = {!night, night, day, golden, day, !day};        // 101010 100101 100001 010001
-  wire [5:0] c_sky  = (rock ? snow : pix_y[7]) ? c_sky2
-                    : (!rock && pix_y[6])      ? c_sky1 : c_sky0;
+  wire [1:0] bay    = {pix_x[0] ^ pix_y[0], pix_y[0]};               // dither threshold 0..3
+  wire [4:0] ystep  = pix_y[7:3];                                    // 8-row steps
+  wire       sky_g1 = (ystep >= 5'd7  + {3'd0, bay});                // into the middle colour
+  wire       sky_g2 = (ystep >= 5'd15 + {3'd0, bay});                // into the horizon colour
+  wire [5:0] c_sky  = (rock ? snow : sky_g2) ? c_sky2
+                    : (!rock && sky_g1)      ? c_sky1 : c_sky0;
 
   // -------------------------------------------------------------------- car
   wire flash = crashing & fc2;                                   // the car flashes orange in a crash

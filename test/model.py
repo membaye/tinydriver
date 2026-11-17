@@ -43,7 +43,7 @@ CAR_CUT_TOP, CAR_CUT_BOTTOM = {(1, 2), (3, 0)}, {(7, 0)}
 UW_X0, UW_Y0 = 310, 418
 PLATE_X0, PLATE_X1 = 304, 336       # the plate: car cells 10..13, rows 4..5
 SUN_X0, SUN_Y0 = 448, 32            # sun / moon: 4 x 4 cells of 8 px, corners cut
-SUN_COLOUR = [(3, 3, 0), (3, 2, 0), (3, 1, 0), (2, 2, 2)]   # day, golden hour, dusk, night (the moon)
+SUN_COLOUR = [(3, 3, 0), None, None, (2, 2, 2)]   # day, golden hour, dusk (set: no sun), night (the moon)
 UW_FONT = ["#..#.#...#", "#..#.#...#", "#..#.#...#", "#..#.#.#.#", "#..#.#.#.#", "####..#.#."]   # U, gap, W
 
 def rgb6(r, g, b):
@@ -66,7 +66,7 @@ TOP_SPEED = 63
 # The attract screen is night.
 #              sky y<64     sky 64..127   sky 128..159  far field    grass dark   grass light
 PALETTE = [
-    dict(sky0=(0, 1, 2), sky1=(1, 2, 3), sky2=(2, 3, 3), far=(0, 1, 0), g0=(0, 2, 0), g1=(0, 3, 0)),   # day
+    dict(sky0=(0, 1, 2), sky1=(1, 2, 3), sky2=(2, 3, 3), far=(0, 1, 0), g0=(0, 2, 1), g1=(1, 2, 1)),   # day
     dict(sky0=(1, 1, 3), sky1=(2, 2, 3), sky2=(3, 2, 1), far=(1, 1, 0), g0=(0, 2, 0), g1=(1, 2, 0)),   # golden
     dict(sky0=(1, 0, 1), sky1=(2, 0, 2), sky2=(3, 1, 1), far=(1, 0, 1), g0=(0, 1, 0), g1=(0, 2, 0)),   # dusk
     dict(sky0=(0, 0, 1), sky1=(0, 0, 1), sky2=(1, 0, 1), far=(0, 0, 0), g0=(0, 0, 0), g1=(0, 1, 0)),   # night
@@ -270,6 +270,17 @@ def road_rows(g):
     return rows
 
 
+SKY_KEYS = ("sky0", "sky1", "sky2")
+
+
+def sky_band(x, y):
+    """Which of the three sky colours pixel (x, y) takes: a 2x2 ordered dither
+    over rows 56..79 and 120..143 blends each band into the next."""
+    bay = (((x ^ y) & 1) << 1) | (y & 1)            # Bayer threshold 0..3
+    step = (y >> 3) & 31                            # pix_y[7:3]
+    return 2 if step >= 15 + bay else 1 if step >= 7 + bay else 0
+
+
 def star_at(x, y):
     if y < HORIZON and (x & 7) == 5 and (y & 7) == 3:
         yb = lambda b: (y >> b) & 1
@@ -383,7 +394,7 @@ def pixel(g, rows, x, y):
     if c is not None:
         return c
     # sun / moon
-    if SUN_X0 <= x < SUN_X0 + 32 and SUN_Y0 <= y < SUN_Y0 + 32:
+    if SUN_COLOUR[phase_of(g)] is not None and SUN_X0 <= x < SUN_X0 + 32 and SUN_Y0 <= y < SUN_Y0 + 32:
         cx, cy = (x - SUN_X0) // 8, (y - SUN_Y0) // 8
         if not (cx in (0, 3) and cy in (0, 3)):
             return rgb6(*SUN_COLOUR[phase_of(g)])
@@ -404,7 +415,7 @@ def pixel(g, rows, x, y):
             return rgb6(*P["sky0"])
         if night and star_at(x, y):
             return WHITE
-        return rgb6(*(P["sky2"] if y >= 128 else P["sky1"] if y >= 64 else P["sky0"]))
+        return rgb6(*P[SKY_KEYS[sky_band(x, y)]])
     if y < VERGE_Y0:
         return rgb6(*P["far"])
     if y < ROAD_Y0:                                     # a plain strip between the far field and the bands
