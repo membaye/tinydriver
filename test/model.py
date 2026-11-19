@@ -1,11 +1,11 @@
 """
-model.py -- bit-exact reference model of Tiny Driver.
+model.py, the bit exact reference model of tiny driver
 
-Written from the specification, not from the RTL: signed integers, floor
-division, an explicit 24x8 car bitmap, a road-and-kerb test per row and a
-time of day taken from the game clock.  Used by
-the cocotb tests (and by the in-sandbox RTL simulator) to check the design
-frame by frame.
+this is the game written as plain python from the spec, not from the rtl:
+signed integers, floor division, an explicit 24x8 car bitmap, a road and kerb
+test per row, and a time of day taken from the game clock. no hardware tricks
+at all, which is the point: the cocotb tests run the chip and check it against
+this, frame by frame, so if the two ever disagree one of them is wrong.
 """
 
 H_ACTIVE, V_ACTIVE = 640, 480
@@ -22,49 +22,51 @@ def grey(lvl):
     return (lvl << 4) | (lvl << 2) | lvl
 
 
-# W body (orange in a crash), w wing (the lower 4 px of the cell), G grey (orange in a crash),
-# K black, T tail light (red when braking), L corner lamp (orange, yellow in a crash), E exhaust
+# capital w body (orange in a crash), lowercase w roof (the lower 4 px of the cell),
+# g grey (orange in a crash), k black, t tail light (red when braking),
+# l corner lamp (orange, yellow in a crash), e exhaust
 CAR = [
     "........................",
-    "..wwwwwwwwwwwwwwwwwwww..",   # rear wing
-    "..WKKKKKKKKKKKKKKKKKKW..",   # wing supports, dark slot under the wing
-    "WWWWWWWWWWWWWWWWWWWWWWWW",   # body
-    "WLTTTKKKKKKKKKKKKKKTTTLW",   # corner lamps, tail lights, black panel, number plate
-    "GGGGGGGGGGKKKKGGGGGGGGGG",   # lower body, number plate
-    "GGGGKKKEEKKKKKKEEKKKGGGG",   # valance, exhausts
-    "KKKKK..............KKKKK",   # tyres
+    "..wwwwwwwwwwwwwwwwwwww..",   # roof
+    "..WKKKKKKKKKKKKKKKKKKW..",   # roof supports, rear window
+    "WWWWWWWWWWWWWWWWWWWWWWWW",   # main body
+    "WLTTTKKKKKKKKKKKKKKTTTLW",   # corner lamps, tail lights, black panel, plate
+    "GGGGGGGGGGKKKKGGGGGGGGGG",   # bumper, plate
+    "GGGGKKKEEKKKKKKEEKKKGGGG",   # exhausts
+    "KKKKK..............KKKKK",   # tires
 ]
 assert all(len(r) == 24 and r == r[::-1] for r in CAR)
-# Outer corners cut at 45 degrees, as (row, column from the outer edge): the
-# wing and the body at the top of the cell, the tyre at the bottom.
+# outer corners cut at 45 degrees, as (row, column from the outer edge): the
+# roof and the body at the top of the cell, the tire at the bottom.
 CAR_CUT_TOP, CAR_CUT_BOTTOM = {(1, 2), (3, 0)}, {(7, 0)}
 # UW on the black plate (x 304..335, y 416..431), yellow, in 2 x 2 px font
-# pixels: 20 x 12 px at (310, 418), so it is centred on the car.
+# pixels: 20 x 12 px at (310, 418), so it's centred on the car.
 UW_X0, UW_Y0 = 310, 418
 PLATE_X0, PLATE_X1 = 304, 336       # the plate: car cells 10..13, rows 4..5
 SUN_X0, SUN_Y0 = 448, 32            # sun / moon: 4 x 4 cells of 8 px, corners cut
 SUN_COLOUR = [(3, 3, 0), None, None, (2, 2, 2)]   # day, golden hour, dusk (set: no sun), night (the moon)
-UW_FONT = ["#..#.#...#", "#..#.#...#", "#..#.#...#", "#..#.#.#.#", "#..#.#.#.#", "####..#.#."]   # U, gap, W
+UW_FONT = ["#..#.#...#", "#..#.#...#", "#..#.#...#", "#..#.#.#.#", "#..#.#.#.#", "####..#.#."]   # u, gap, w
 
 def rgb6(r, g, b):
-    """2-bit channels -> the chip's 6-bit colour {R1,R0,G1,G0,B1,B0}."""
+    """2 bit channels -> the chip's 6 bit colour {r1,r0,g1,g0,b1,b0}."""
     return (r << 4) | (g << 2) | b
 
 
 ROAD_Y0 = HORIZON + DY_MIN          # first road row (184); 160..175 is the far field, 176..183 the verge
 VERGE_Y0 = HORIZON + 16
 
-# Handling.  These are the chip's values; a playtest script can override them to
-# try a change by feel before it goes into the RTL.
+# handling. these are the chip's values; a playtest script can override them to
+# try a change by feel before it goes into the rtl.
 SEGMENT_UNITS = 256                 # distance per bend: a new target each time odo wraps (11 bits)
 CURVE_EASE_FRAMES = 4               # the bend moves 1 unit toward its target every 4 frames
 TOP_SPEED = 63
 
-# Time of day follows the time extensions, a tribute to Night Driver: you
-# drive until it is night.  Day below 200 points, golden hour after the first
+# time of day follows the time extensions, a tribute to night driver: you
+# drive until it's night. day below 200 points, golden hour after the first
 # extension (200), dusk after the second (400), night from the third (600).
-# The attract screen is night.
-#              sky y<64     sky 64..127   sky 128..159  far field    grass dark   grass light
+# the attract screen is night.
+#              sky top      sky middle    sky horizon   far field    grass dark   grass light
+#              (the three sky colours are dithered together, see sky_band)
 PALETTE = [
     dict(sky0=(0, 1, 2), sky1=(1, 2, 3), sky2=(2, 3, 3), far=(0, 1, 0), g0=(0, 2, 1), g1=(1, 2, 1)),   # day
     dict(sky0=(1, 1, 3), sky1=(2, 2, 3), sky2=(3, 2, 1), far=(1, 1, 0), g0=(0, 2, 0), g1=(1, 2, 0)),   # golden
@@ -99,12 +101,12 @@ def to_signed(v, bits):
 
 # ------------------------------------------------------------ frame engine
 class Game:
-    """State the chip keeps between frames, and the once-per-frame update."""
+    """the state the chip keeps between frames, and the once per frame update."""
 
     def __init__(self, enable_score=True):
         self.enable_score = enable_score
         self.odo = 0            # 11 bits, 3 fractional: wraps every segment (256 units)
-        self.speed = 24         # 0..63; power-up is the attract screen
+        self.speed = 24         # 0..63; power up is the attract screen
         self.player_x = 0       # signed, |x| < 256
         self.curve = 0          # signed, -15..15
         self.lfsr = 0xE1
@@ -113,7 +115,7 @@ class Game:
         self.crash_t = 0
         self.game_over = True
         self.braking = False
-        self.score = 0          # as an integer 0..999 (BCD in hardware)
+        self.score = 0          # as an integer 0..999 (bcd in hardware)
         self.chirp_t = 0        # frames of chirp left (new game, time extension)
 
     # --- helpers -----------------------------------------------------------
@@ -140,7 +142,7 @@ class Game:
         return v
 
     def curve_target(self):
-        """The bend the road eases toward.  lfsr[7:6] == 0 is a straight;
+        """the bend the road eases toward. lfsr[7:6] == 0 is a straight;
         otherwise lfsr[4:0] is the bend (-15..15, -16 excluded), scaled down
         early in a run by an arithmetic shift (floor): >> 2 below 100 points,
         >> 1 below 200, full from 200 on."""
@@ -163,7 +165,7 @@ class Game:
     ATTRACT_SPEED = 24
 
     def frame(self, left=0, right=0, accel=0, brake=0, start=0):
-        """One frame tick.  Everything is decided from the pre-frame state,
+        """one frame tick. everything is decided from the pre-frame state,
         as the hardware does on a single clock edge."""
         self.braking = bool(brake)          # renderer: the brake button as currently held
         sec_tick = (self.sec_div == 59)
@@ -176,9 +178,9 @@ class Game:
         odo_next = (self.odo + self.speed) % seg_len    # the register wraps at the segment boundary
         score_cross = ((odo_next >> 9) & 1) != ((self.odo >> 9) & 1)
 
-        # Time extension: +20 s each time the score passes an even hundred
-        # (199 -> 200, 399, 599, 799 -> 800).  It plays the chirp, as a new game
-        # does.  secs never passes 53 in play (200 points take >= 27 s), so
+        # time extension: +20 s each time the score reaches another 200
+        # (199 -> 200, 399, 599, 799 -> 800). it plays the chirp, same as a new
+        # game. secs never goes past 53 in play (200 points take >= 27 s), so
         # 6 bits need no cap.
         ext = (self.enable_score and playing and score_cross and
                self.score % 100 == 99 and (self.score // 100) % 2 == 1 and self.score // 100 != 9)
@@ -238,9 +240,9 @@ class Game:
             self.player_x = 0
             self.crash_t = 2
         else:
-            # Not crashed: |player_x| <= 223 and |delta| <= 19, so the 9-bit
-            # register cannot wrap.  (On a crash frame px_next can overflow,
-            # but it is discarded, in the RTL as here.)
+            # not crashed: |player_x| <= 223 and |delta| <= 19, so the 9 bit
+            # register can't wrap. (on a crash frame px_next can overflow, but
+            # it's thrown away, in the rtl as well as here.)
             assert -256 <= px_next <= 255
             self.player_x = px_next
             if crashing:
@@ -257,7 +259,7 @@ class Game:
 
 # ------------------------------------------------------------- renderer
 def road_rows(g):
-    """Per-row geometry: dict row -> (centre, half_w, kerb_start, band)."""
+    """per-row geometry: dict row -> (centre, half_w, kerb_start, band)."""
     rows = {}
     for y in range(ROAD_Y0, V_ACTIVE):
         dy = y - HORIZON
@@ -274,9 +276,9 @@ SKY_KEYS = ("sky0", "sky1", "sky2")
 
 
 def sky_band(x, y):
-    """Which of the three sky colours pixel (x, y) takes: a 2x2 ordered dither
+    """which of the three sky colours pixel (x, y) takes: a 2x2 ordered dither
     over rows 56..79 and 120..143 blends each band into the next."""
-    bay = (((x ^ y) & 1) << 1) | (y & 1)            # Bayer threshold 0..3
+    bay = (((x ^ y) & 1) << 1) | (y & 1)            # bayer threshold 0..3
     step = (y >> 3) & 31                            # pix_y[7:3]
     return 2 if step >= 15 + bay else 1 if step >= 7 + bay else 0
 
@@ -291,23 +293,23 @@ def star_at(x, y):
 
 
 # ---------------------------------------------------------------- scenery
-# Mountains and a treeline in the 64 rows above the horizon.  The shapes are
-# the ones the hardware gets almost for nothing (see renderer.v); the model
-# states them as geometry.
+# mountains and a treeline in the 64 rows above the horizon. the shapes are the
+# ones the hardware gets almost for free (see renderer.v); the model just writes
+# them down as geometry.
 MOUNTAIN_ROWS = 64                  # y 96..159
 PEAK_PITCH = 256                    # peaks at x = 64, 320, 576 (less the ridge jitter)
 ROCK_LIT = [(2, 2, 2), (2, 1, 1), (2, 0, 1), (1, 0, 1)]   # day, golden hour, dusk, night
 
 
 def ridge(y):
-    """x of the ridge of the middle peak on row y: 313..320.  It wanders with
+    """x of the ridge of the middle peak on row y: 313..320. it wanders with
     three bits of the number of the line above, which roughens the slopes."""
     p = y - 1
     return 313 + (((p >> 2) & 1) << 2 | ((p >> 4) & 1) << 1 | (p & 1))
 
 
 def scenery_at(x, y):
-    """What stands at a sky pixel: None, 'front' or 'back' (firs), 'rock',
+    """what stands at a sky pixel: None, 'front' or 'back' (firs), 'rock',
     'rock_lit', 'snow' or 'snow_lit'."""
     alt = HORIZON - 1 - y                               # rows above the horizon
     if not 0 <= alt < MOUNTAIN_ROWS:
@@ -335,7 +337,7 @@ def scenery_at(x, y):
 
 
 def car_at(g, x, y):
-    """The car's colour at a pixel, or None where the car is not."""
+    """the car's colour at a pixel, or None where the car isn't."""
     if not (CAR_X0 <= x < CAR_X0 + 24 * CAR_CELL and CAR_Y0 <= y < CAR_Y0 + 8 * CAR_CELL):
         return None
     row, col = (y - CAR_Y0) // CAR_CELL, (x - CAR_X0) // CAR_CELL
@@ -356,7 +358,7 @@ def car_at(g, x, y):
                   UW_FONT[(y - UW_Y0) // 2][(x - UW_X0) // 2] == "#")
         return YELLOW if letter != flash else BLACK                # inverted in step with the flash
     if ch == "w":
-        return (ORANGE if flash else WHITE) if sy >= 4 else None   # a thin wing
+        return (ORANGE if flash else WHITE) if sy >= 4 else None   # the roof, only its lower half
     if ch == "W":
         return ORANGE if flash else WHITE
     if ch == "G":
@@ -373,7 +375,7 @@ def car_at(g, x, y):
 
 
 def pixel(g, rows, x, y):
-    """Colour of one pixel, from the spec: first match wins."""
+    """colour of one pixel, from the spec: first match wins."""
     P = PALETTE[phase_of(g)]
     night = phase_of(g) == 3
     # score
@@ -436,15 +438,15 @@ def render(g):
 
 # ---------------------------------------------------------------- audio
 def audio(g, vc):
-    """The 1-bit audio output (uio_out[7]) on scanline vc.  Every tone is a
+    """the 1-bit audio output (uio_out[7]) on scanline vc. every tone is a
     bit of the line counter, so there are no oscillators: bit k is a square
-    wave at 31 469 / 2^(k+1) Hz.  First match wins:
+    wave at 31 469 / 2^(k+1) hz. first match wins:
 
       attract screen    silent
       crash             noise: vc[2] mixed with vc[1], vc[3] and vc[5] under
                         sec_div[2:0], so the buzz changes every frame
       chirp             7 frames after a new game or a time extension:
-                        4 frames of vc[4] (~980 Hz), then 3 of vc[3] (~1970 Hz)
+                        4 frames of vc[4] (~980 hz), then 3 of vc[3] (~1970 hz)
       last 10 seconds   a 0.13 s beep (8 frames) at the start of each second, vc[4]
       otherwise         silent (an engine note was tried and taken out)
     """
@@ -463,7 +465,7 @@ def audio(g, vc):
 
 
 def rgb_to_uo(rgb, hsync=1, vsync=1):
-    """Pack a 6-bit {R1,R0,G1,G0,B1,B0} colour the way uo_out carries it."""
+    """pack a 6-bit {r1,r0,g1,g0,b1,b0} colour the way uo_out carries it."""
     r1, r0 = (rgb >> 5) & 1, (rgb >> 4) & 1
     g1, g0 = (rgb >> 3) & 1, (rgb >> 2) & 1
     b1, b0 = (rgb >> 1) & 1, rgb & 1

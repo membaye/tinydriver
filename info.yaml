@@ -3,7 +3,7 @@ project:
   title:        "Tiny Driver"
   author:       "Matthew Embaye"
   discord:      "membaye"
-  description:  "Pseudo-3D racer: drive until it is night. VGA, Gamepad Pmod, 1-bit audio and a UW plate"
+  description:  "A pseudo 3D racing game, drive until it's night! VGA, Gamepad Pmod, and 1-bit audio"
   language:     "Verilog"
   clock_hz:     25175000
 
@@ -18,15 +18,15 @@ project:
   # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
   source_files:
     - "tt_um_tinydriver.v"
-    - "vga_timing.v"
+    - "vga.v"
     - "controls.v"
-    - "gamepad_pmod.v"
-    - "game_state.v"
-    - "depth_divider.v"
-    - "line_engine.v"
+    - "gamepad.v"
+    - "gamelogic.v"
+    - "depthdivider.v"
+    - "lines.v"
     - "renderer.v"
-    - "car_sprite.v"
-    - "score_digits.v"
+    - "car.v"
+    - "score.v"
     - "audio.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
