@@ -13,25 +13,30 @@
  * in gamelogic's own registers, so those registers are the second
  * synchroniser stage. a button that changes near a clock edge has a full 40 ns
  * cycle to settle before anything depends on it. this kinda gives debouncing
- * for free too, since nothing is sampled more often than 60 hz (but nobody
- * quote me on that)
+ * for free too, since nothing is sampled more often than 60 hz (i think)
  *
  * raw is a single ff stage that copies the button pins: every cycle it takes
  * ui_in[7] and ui_in[3:0], so it's always holding what the pins were one clock
- * ago. normally you'd reset a register so it starts at a known value, but here
+ * ago
+ *
+ * normally you'd reset a register so it starts at a known value, but here
  * it doesn't really matter. one clock after power up, raw holds real values
  * anyway, and nothing can notice the random garbage before that, for two
- * reasons. one, during reset the game ignores the buttons: gamelogic is busy
- * reloading its reset values every clock, so a button's value has no effect.
- * two, during reset the screen is black: the colour output register is held
- * in reset, so no car is drawn and no garbage brake light can show up. so when
- * reset ends, raw has already been copying the real pins for many clocks and
- * it's correct. a reset branch would just add a wire and a gate to set a value
- * that gets overwritten on the next clock anyway.
+ * reasons:
+ * 
+ * one, during reset the game ignores the buttons; gamelogic is busy
+ * reloading its reset values every clock, so a button's value has no effect
+ * 
+ * two, during reset the screen is black; the colour output register is held
+ * in reset, so no car is drawn and no garbage brake light can show up
  *
- * and once a gamepad frame has been received, the raw pins are ignored
+ * so when reset ends, raw has already been copying the real pins for many clocks and
+ * it's correct. a reset branch would just add a wire and a gate to set a value
+ * that gets overwritten on the next clock anyway
+ *
+ * plus once a gamepad frame has been received, the raw pins are ignored
  * entirely. the pmod leaves ui_in[3:0] and ui_in[7] unconnected, and a
- * floating input shouldn't be able to steer the car.
+ * floating input shouldn't be able to steer the car
  */
 
 `default_nettype none

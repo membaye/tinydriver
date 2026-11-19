@@ -11,7 +11,7 @@
  * next to the centre line. the colours come from where the cell is, so the
  * whole sprite is a handful of comparisons rather than a lut
  *
- *  visualized (w white, g grey, k black, t tail light, l corner lamp, e exhaust):
+ *  visualized (w = white, g = grey, k = black, t = tail light, l = corner lamp, e = exhaust):
  *   col:   4 5 6 7 8 9 10 11 12 13 14 15
  *   row0   . . . . . . .  .  .  .  .  .
  *   row1   . . w w w w w  w  w  w  w  w     this is the roof (only its lower 4 px)
@@ -23,17 +23,15 @@
  *   row7   k k k k k . .  .  .  .  .  .     tires
  *
  * in an attempt to improve the artistry (this is my fourth or fifth car
- * attempt), i have three things finer than a cell, all from the pixel within
- * cell bits:
- * - corners: the outer corner of the roof (row 1), of the body (row 3) and of
- *            the tire (row 7) is cut at 45 degrees
- * - lamps:   the corner lamp and the tail lights are 6 px high, since the top
- *            and bottom pixel rows of their cells are panel
- * - exhaust: 4 px high, in the middle of its cells
+ * sprite attempt), i have three things defined finer than one cell:
  *
- * code: 0 body (white, orange in a crash), 1 grey, 2 black, 3 tail light. lamp
- * marks the corner lamp, which the renderer colours as a variant of the body.
- * the plate is 4 x 2 cells (32 x 16 px); the renderer writes UW on it.
+ * corners: the outer corner of the roof (row 1), of the body (row 3) and of
+ *          the tire (row 7) is cut at 45 degrees
+ * lamps:   the corner lamp and the tail lights are 6 px high, since the top
+ *          and bottom pixel rows of their cells are panel
+ * exhaust: 4 px high, in the middle of its cells
+ *
+ * the license plate is 4 x 2 cells (32 x 16 px); the renderer writes UW on it
  */
 
 `default_nettype none
@@ -48,10 +46,10 @@ module car (
     output reg        lamp
 );
 
-  // we can do a single comparison to cut all three corners: px < 7 - py is the
+  // we can do a single comparison to cut all three corners, px < 7 - py is the
   // triangle above the rising diagonal, the top outer corner. then the tire's
   // corner is the bottom outer one, px < py. 7 - py is just ~py, and the tire's
-  // row is the only one of the three with bit 2 set, so that bit picks the operand.
+  // row is the only one of the three with bit 2 set, so that bit picks the operand
 
   wire cut   = (px < (py ^ {3{!row[2]}}));
   wire edge_y = (py == 3'd0) || (py == 3'd7);                   // top or bottom pixel row of the cell

@@ -35,27 +35,27 @@
  *                     it and a new game raise `chirp` for the audio
  *
  * player_x is bounded: |delta| <= 19 per frame and the crash test fires at
- * |player_x| >= 224, so the 9 bit register can never wrap around.
+ * |player_x| >= 224, so the 9 bit register can never wrap around
  *
  * no multiplier bigger than 4x3 bits and no signed arithmetic anywhere; signed
  * comparisons use offset binary (flip the sign bit, then compare unsigned)
  *
- * cheeky optimization: one adder per counter, and no hold mux. sec_div, secs,
+ * cheeky space optimizations: one adder per counter, and no hold mux. sec_div, secs,
  * speed, curve and the score digits each step by one of a few small constants,
  * so each gets a single adder and the rules just pick what it adds, instead of
  * one adder per rule and a mux after. the addend is zero on every clock that
  * isn't a frame tick, so the adder itself holds the value for the 419 999
- * clocks in between, and these registers need no enable.
+ * clocks in between, and these registers need no enable
  *
  * reset has no gates of its own on most of these ffs either. the top level
  * holds frame_tick high for as long as rst_n is low, so reset is just a frame
  * update like any other, and rst_n only steers it down a branch it already
- * has: time's up loads the same attract screen state that reset needs (minus
+ * has; time's up loads the same attract screen state that reset needs (minus
  * the 5 s hold), and "new game" already clears the score. only the registers
- * with no such branch (curve, odo, lfsr) test rst_n themselves.
+ * with no such branch (curve, odo, lfsr) test rst_n themselves
  *
- * drift_1c, seg_cross and score_cross have no reset. they're copies,
- * rewritten every clock from registers that are reset.
+ * drift_1c, seg_cross and score_cross also have no reset. they're copies,
+ * rewritten every clock from registers that are already reset
  */
 
 `default_nettype none
@@ -99,11 +99,11 @@ module gamelogic #(
 
   // ------------------------------------------------------------ odometer
   // odo + speed, written as two adders in a row so the two carries the game
-  // needs get names. it's still one ripple chain.
+  // needs get names. it's still one chain.
   //   carry out of bit 8  : another 64 distance units -> one point
   //   carry out of bit 10 : another 256 units         -> a new track segment
   // nothing needs the distance past 256 units, so odo stops at bit 10 and the
-  // segment boundary is just the register wrapping around.
+  // segment boundary is just the register wrapping around
   wire [9:0] odo_lo = {1'b0, odo[8:0]}  + {4'd0, speed};         // bit 9 is the carry
   wire [2:0] odo_hi = {1'b0, odo[10:9]} + {2'd0, odo_lo[9]};     // bit 2 is the carry
 
@@ -112,7 +112,7 @@ module gamelogic #(
   // both carries are registered every clock. odo and speed only change on
   // frame_tick, so the copies are always up to date when the next frame_tick
   // reads them, and the 11 bit carry chain isn't sitting in front of the lfsr
-  // and bcd score enables in the same clock.
+  // and bcd score enables in the same clock
   reg seg_cross, score_cross;
   always @(posedge clk) begin                                   // datapath only, no reset needed
     seg_cross   <= odo_hi[2];                                   // every 256 units
@@ -123,9 +123,9 @@ module gamelogic #(
   // galois lfsr, shoutout https://www.moria.us/articles/demystifying-the-lfsr/
   // taps x^8+x^6+x^5+x^4+1, period 255. bend -16 is excluded so |curve|
   // always fits in four bits. the bend is scaled by the hundreds digit of the
-  // score so the road gets harder as you go: an arithmetic shift right by 2
+  // score so the road gets harder as you go; an arithmetic shift right by 2
   // below 100 points (-4..3), by 1 below 200 (-8..7), and none from 200 on
-  // (-15..15). constant shifts are just wiring, so the ramp is only a mux.
+  // (-15..15). constant shifts are just wiring, so the ramp is only a mux
   wire [4:0] bend_full    = (lfsr[4:0] == 5'b10000) ? 5'b10001 : lfsr[4:0];
   wire [4:0] bend         = (score[11:8] == 4'd0) ? {{2{bend_full[4]}}, bend_full[4:2]} :
                             (score[11:8] == 4'd1) ? {bend_full[4], bend_full[4:1]} : bend_full;
@@ -135,7 +135,7 @@ module gamelogic #(
 
   // the bend eases one unit toward its target every fourth frame. +1 is 00001
   // and -1 is 11111, so the step is the direction bit copied into the top four
-  // addend bits, and one adder goes both ways.
+  // addend bits, and one adder goes both ways
   wire       curve_gt   = ({~curve[4], curve[3:0]} >                       // offset binary,
                            {~curve_target[4], curve_target[3:0]});         // curve is above its target
   wire       ease       = frame_step && (fc[1:0] == 2'b00)                 // every 4th frame ...
@@ -168,14 +168,14 @@ module gamelogic #(
   // -------------------------------------------------- steering and drift
   // player_x moves by the steering (toward the held button) plus the drift
   // (toward the outside of the bend), and either can be negative. two's
-  // complement negation is "invert, then add 1". cheeky optimization: only
-  // the invert is done here, and each +1 rides into an adder on a carry
+  // complement negation is "invert, then add 1". good optimization here, only
+  // the invert is done at this point, and each +1 rides into an adder on a carry
   // input that was sitting free:
   //
   //   steer_1c = steer or ~steer   (~steer = -steer - 1, so 1 is owed when steering left)
   //   drift_1c = drift or ~drift   (~drift = -drift - 1, so 1 is owed when the bend is positive)
   //
-  // so there's no incrementer anywhere between the buttons and player_x.
+  // so there's no incrementer anywhere between the buttons and player_x
   wire [2:0] steer     = 3'd3 + {1'b0, speed[5:4]};               // 3..6
   wire       steer_on  = (btn_left ^ btn_right) & moving;         // exactly one button, and moving
   wire       steer_neg = steer_on & btn_left;                     // left is negative
@@ -193,7 +193,7 @@ module gamelogic #(
   // curve's sign bit behind an inverter, and that bit has the whole line
   // engine to drive; read directly, the sign reached the adder below through
   // two fan-out buffers, which was the slowest path on the chip (2.4 ns to
-  // spare). one ff puts it right next to the bits it belongs to.
+  // spare). one ff puts it right next to the bits it belongs to
   reg [4:0] drift_1c;                                             // {sign, drift or ~drift}
   always @(posedge clk)                                           // datapath only, no reset needed
     drift_1c <= {drift_neg, drift_prod[6:3] ^ {4{drift_neg}}};
@@ -205,7 +205,7 @@ module gamelogic #(
 
   // ------------------------------------------------------------- score
   // the digits are bcd, so they never go past 9, and 9 is the only value they
-  // take with bits 3 and 0 both set, so two bits decide "is this digit 9".
+  // take with bits 3 and 0 both set, so two bits decide "is this digit 9"
   wire u9 = score[3]  & score[0];                               // units    == 9
   wire t9 = score[7]  & score[4];                               // tens     == 9
   wire h9 = score[11] & score[8];                               // hundreds == 9
@@ -213,7 +213,7 @@ module gamelogic #(
   // -------------------------------------------------------- frame update
   // attract mode is the game over state: the road keeps scrolling at
   // ATTRACT_SPEED with the car centred and the last score pulsing. start is
-  // accepted once the 5 s hold runs out. the chip powers up here.
+  // accepted once the 5 s hold runs out. the chip powers up here
   localparam [5:0] ATTRACT_SPEED = 6'd24;
 
   wire secs_zero = (secs == 6'd0);
@@ -223,13 +223,12 @@ module gamelogic #(
 
   // time extension: the score is about to reach another 200 (199 -> 200,
   // 399, 599, 799), i.e. x99 with an odd hundreds digit that isn't 9. for a
-  // bcd digit, "odd and not 9" is just bit 0 set and bit 3 clear.
+  // bcd digit, "odd and not 9" is just bit 0 set and bit 3 clear
   wire ext = scoring && u9 && t9 && score[8] && !score[11];
 
   // the score counts in bcd, one digit at a time. each digit's "add one" is
   // its adder's carry input, so a digit that isn't being stepped adds 0 and
-  // holds, and a 9 that's stepped goes to 0 and steps the digit above. at 999
-  // nothing steps.
+  // holds, and a 9 that's stepped goes to 0 and steps the digit above. at 999 nothing steps
   wire inc_u = frame_tick_b && scoring && !(u9 && t9 && h9);    // units    + 1, one more point
   wire inc_t = inc_u && u9;                                     // tens     + 1, the units wrap
   wire inc_h = inc_t && t9;                                     // hundreds + 1, the tens wrap too
@@ -237,7 +236,7 @@ module gamelogic #(
   // secs has one adder. the second ticking is -1, an extension is +20, or +19
   // if the second ticks on the same frame. no cap is needed: 200 points take
   // at least 27 s even at top speed, so secs is at most 33 at the first
-  // extension and never more than 53 after any of them.
+  // extension and never more than 53 after any of them
   wire       secs_dec  = frame_step && sec_tick && !secs_zero;  // the countdown stops at 0
   wire       secs_ext  = frame_step && ext;
   wire [5:0] secs_step = secs_ext ? {3'b010, !secs_dec, secs_dec, secs_dec}   // +20 (010100) or +19 (010011)
@@ -248,7 +247,7 @@ module gamelogic #(
   always @(posedge clk) begin
     // the counters: stepped every clock, by zero unless it's a frame tick. they
     // take the strobe from frame_step, which is low in reset, since every one
-    // of them is loaded outright in reset (below) and the step doesn't count.
+    // of them is loaded outright in reset (below) and the step doesn't count
     sec_div <= (frame_step && sec_tick) ? 6'd0                  // 59 -> 0
                                         : sec_div + {5'd0, frame_step};
     secs    <= secs  + secs_step;
@@ -257,7 +256,7 @@ module gamelogic #(
     if (!rst_n) curve <= 5'd0;                              // nothing below loads curve, so it gets its own reset
 
     // the rules that load a register outright, and the registers that aren't
-    // counters. a later assignment wins, so these override the steps above.
+    // counters. a later assignment wins, so these override the steps above
     if (frame_tick) begin
       if (rst_n && game_over) begin                         // attract screen, only start does anything
         if (new_game) begin                                 // new game
@@ -292,14 +291,14 @@ module gamelogic #(
   // strobe (frame_tick_b, high on the same clocks as frame_tick), so neither
   // strobe has to drive all ~70 ffs of this module. the first ci run of the
   // colour build showed why: one net that wide picked up a chain of five
-  // delay cell buffers from the resizer.
+  // delay cell buffers from the resizer
   always @(posedge clk) begin
     // the road moves in every state, so the track keeps scrolling on the
     // attract screen. (odo keeps its enable, because the registered carries
-    // above need the sum with speed on every clock, not with zero.)
+    // above need the sum with speed on every clock, not with zero)
     if (frame_tick_b) odo <= {odo_hi[1:0], odo_lo[8:0]};
 
-    // the lfsr is never reloaded after reset, so every game gets a different road.
+    // the lfsr is never reloaded after reset, so every game gets a different road
     if (frame_tick_b && seg_cross) lfsr <= lfsr_step;       // new segment
 
     score[3:0]  <= inc_t ? 4'd0 : score[3:0]  + {3'd0, inc_u};   // 9 -> 0, or + 1, or + 0
@@ -315,11 +314,11 @@ module gamelogic #(
 
   wire _unused_ok = &{drift_prod[2:0], 1'b0};
 
-  // note for review: drift_1c, seg_cross and score_cross are one clock behind
-  // the state they're computed from. that's safe because a frame_tick that
+  // note for review later on; drift_1c, seg_cross and score_cross are one clock behind
+  // the state they're computed from. i think this is safe because a frame_tick that
   // changes that state is never followed by another on the next clock (once
   // per 420 000 on the chip, once per 2 in the fastest test). the exception is
   // reset, when frame_tick is high every clock, but reset loads constants and
-  // reads none of the three.
+  // reads none of the three. hoping this doesnt break anything
 
 endmodule

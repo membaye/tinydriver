@@ -4,7 +4,7 @@
  *
  * gamepad pmod module, the receiver for the tiny tapeout gamepad pmod (snes pad)
  *
- * the pmod's microcontroller polls the controller and re-sends the 12 button
+ * the pmod's microcontroller polls the controller and resends the 12 button
  * bits over a three wire serial link, the same way as the official
  * gamepad_pmod_driver / gamepad_pmod_decoder:
  *
@@ -16,25 +16,25 @@
  *   0 b, 1 y, 2 select, 3 start, 4 up, 5 down, 6 left, 7 right, 8 a, 9 x, 10 l, 11 r
  *
  * a group of all ones means "no controller connected" (the decoder's
- * convention), so it's reported as nothing pressed.
+ * convention), so it's reported as nothing pressed
  *
  * the pmod sends 24 bits per latch (second controller first), so a bit counter
  * that wraps every 12 leaves the first controller's group sitting in the
  * shadow registers when the latch arrives. only the five buttons the game uses
  * are kept: accel = b | up, brake = y | down, left, right, start. the outputs
  * only change on a latch edge, and only if a whole number of groups came in,
- * so the game never sees a half received frame.
+ * so the game never sees a half received frame
  *
  * lock in: nothing is committed until a latch edge has been followed by a
  * clock edge ("present") and then a second latch. static levels on unconnected
  * pins make at most one edge each after reset, so a missing pmod can never
- * register a press, and the raw buttons stay in control.
+ * register a press, and the raw buttons stay in control
  *
  * s_data, idx, the shadow registers and all1 have no reset, since each is
  * written before anything made from it's committed. same for latch_q and
  * clk_q, the edge detectors' memory: an edge needs the synchroniser's second
  * stage to be 1, and that stage is reset, so they've followed it to 0 before
- * it can be.
+ * it can be
  */
 
 `default_nettype none
@@ -56,7 +56,7 @@ module gamepad #(
 );
 
   // two stage synchronisers on the two edge detected lines. the data line is
-  // sampled when the clock edge is detected, two clocks after it arrived.
+  // sampled when the clock edge is detected, two clocks after it arrived
   reg [1:0] s_latch, s_clk;
   reg       s_data;
   reg       latch_q, clk_q;
@@ -82,7 +82,7 @@ module gamepad #(
   wire bit_in     = (ACTIVE_LOW != 0) ? ~s_data : s_data;
 
   // bit index within the current 12 bit group. it counts the clock edges
-  // themselves: adding clk_rise is +1 on an edge and a hold otherwise.
+  // themselves: adding clk_rise is +1 on an edge and a hold otherwise
   reg [3:0] idx;
 
   always @(posedge clk) begin
@@ -90,7 +90,7 @@ module gamepad #(
     else                                            idx <= idx + {3'd0, clk_rise};
   end
 
-  // shadow copy of the group being received, and "every bit so far was 1".
+  // shadow copy of the group being received, and "every bit so far was 1"
   reg sh_accel, sh_brake, sh_left, sh_right, sh_start;
   reg all1;
 
@@ -110,7 +110,7 @@ module gamepad #(
     end
   end
 
-  // armed means a latch edge has been seen, present means a clock edge followed it.
+  // armed means a latch edge has been seen, present means a clock edge followed it
   reg  armed;
   wire commit = latch_rise & present & (idx == 4'd0);
   wire keep   = ~all1;                             // all ones means no controller

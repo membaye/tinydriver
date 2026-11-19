@@ -21,13 +21,13 @@
  * cheeky optimization, audio_out has no reset branch (chirp_t keeps its own).
  * normally you'd write if (!rst_n) audio_out <= 0, but the game state hears reset
  * a cycle before the audio block would, and its very first move is to switch to the
- * attract screen, which is already silent through if (game_over) audio_out <= 0.
+ * attract screen, which is already silent through if (game_over) audio_out <= 0
  *
  * so by the time a separate reset would have reached the audio block and told it to
  * go quiet, the attract screen has already said the same thing on that same cycle.
  * the game also stays on the attract screen until someone presses start, so it stays
  * quiet. a reset branch here would only repeat what the game state already said, so
- * dropping it changes nothing.
+ * dropping it changes nothing
  */
 
 `default_nettype none
@@ -47,7 +47,7 @@ module audio (
 
   // frames of chirp left; 7 on the event, counting down to 0 and stopping.
   // what it subtracts is its own enable which is 1 on a frame tick while it
-  // is running, and then 0 otherwise; so it needs no hold mux.
+  // is running, and then 0 otherwise; so it needs no hold mux
   reg  [2:0] chirp_t;
   wire       chirp_dec = frame_tick && (chirp_t != 3'd0);
 

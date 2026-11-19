@@ -6,7 +6,7 @@
  * per clock (long division, the way you'd do it on paper)
  *
  * high level, it produces q = floor(init * 2^10 / d), most significant bit
- * first, on the ten clocks after `load`. the dividend is never stored: the
+ * first, on the ten clocks after `load`. the dividend is never stored; the
  * dividends we need (2^14 and curve * 2^10) have all their set bits in the
  * top five positions, so the top of the dividend is loaded straight into the
  * partial remainder, and the remaining ten dividend bits are zeros, which a
@@ -14,7 +14,7 @@
  *
  * each step: rs = {rem, 0}; if rs >= d then rem = rs - d, bit = 1, else rem = rs, bit = 0
  *
- * only the remainder lives here. i don't store the quotient either: the
+ * only the remainder lives here. i don't store the quotient either; the
  * caller shifts qbit into whatever register it wants the result in, so the
  * whole divider is nine ffs and one subtractor
  *
@@ -44,7 +44,7 @@ module depthdivider (
   wire [9:0]  rs   = {rem, 1'b0};                    // remainder with the next dividend bit (a 0) shifted in
   wire [10:0] diff = {1'b0, rs} - {2'b00, d};        // one subtractor, bit 10 is the borrow, rs < d
 
-  assign qbit = !diff[10];                           // rs >= d: the divisor goes in
+  assign qbit = !diff[10];                           // rs >= d, the divisor goes in
 
   always @(posedge clk)                              // datapath only, no reset needed
     rem <= load ? {4'd0, init}                       // start, the top of the dividend

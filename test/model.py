@@ -1,11 +1,9 @@
 """
-model.py, the bit exact reference model of tiny driver
-
-this is the game written as plain python from the spec, not from the rtl:
-signed integers, floor division, an explicit 24x8 car bitmap, a road and kerb
-test per row, and a time of day taken from the game clock. no hardware tricks
-at all, which is the point: the cocotb tests run the chip and check it against
-this, frame by frame, so if the two ever disagree one of them is wrong.
+model.py is the identical game but in python with a core focus of having the full feature set.
+there are two main reasons for having this, the first is that the cocotb tests can use this as
+a reference and run the asic to check it against this, frame by frame, so if the two ever differ
+one of them is wrong. the second reason is because it is much faster for me to test a new game feature
+really quickly using an llm in python without worrying about any hardware constraint
 """
 
 H_ACTIVE, V_ACTIVE = 640, 480
@@ -36,15 +34,15 @@ CAR = [
     "KKKKK..............KKKKK",   # tires
 ]
 assert all(len(r) == 24 and r == r[::-1] for r in CAR)
-# outer corners cut at 45 degrees, as (row, column from the outer edge): the
-# roof and the body at the top of the cell, the tire at the bottom.
+# outer corners cut at 45 degrees, as (row, column from the outer edge); the
+# roof and the body at the top of the cell, the tire at the bottom
 CAR_CUT_TOP, CAR_CUT_BOTTOM = {(1, 2), (3, 0)}, {(7, 0)}
 # UW on the black plate (x 304..335, y 416..431), yellow, in 2 x 2 px font
-# pixels: 20 x 12 px at (310, 418), so it's centred on the car.
+# pixels: 20 x 12 px at (310, 418), so it's centred on the car
 UW_X0, UW_Y0 = 310, 418
 PLATE_X0, PLATE_X1 = 304, 336       # the plate: car cells 10..13, rows 4..5
 SUN_X0, SUN_Y0 = 448, 32            # sun / moon: 4 x 4 cells of 8 px, corners cut
-SUN_COLOUR = [(3, 3, 0), None, None, (2, 2, 2)]   # day, golden hour, dusk (set: no sun), night (the moon)
+SUN_COLOUR = [(3, 3, 0), None, None, (2, 2, 2)]   # day,  sunset, dusk (set: no sun), night (the moon)
 UW_FONT = ["#..#.#...#", "#..#.#...#", "#..#.#...#", "#..#.#.#.#", "#..#.#.#.#", "####..#.#."]   # u, gap, w
 
 def rgb6(r, g, b):
@@ -55,21 +53,19 @@ def rgb6(r, g, b):
 ROAD_Y0 = HORIZON + DY_MIN          # first road row (184); 160..175 is the far field, 176..183 the verge
 VERGE_Y0 = HORIZON + 16
 
-# handling. these are the chip's values; a playtest script can override them to
-# try a change by feel before it goes into the rtl.
-SEGMENT_UNITS = 256                 # distance per bend: a new target each time odo wraps (11 bits)
+# this holds the asics values; which is good to try a change by feel before it goes into the rtl
+SEGMENT_UNITS = 256                 # distance per bend; a new target each time odo wraps (11 bits)
 CURVE_EASE_FRAMES = 4               # the bend moves 1 unit toward its target every 4 frames
 TOP_SPEED = 63
 
-# time of day follows the time extensions, a tribute to night driver: you
-# drive until it's night. day below 200 points, golden hour after the first
+# time of day follows the time extensions, day below 200 points, sunset after the first
 # extension (200), dusk after the second (400), night from the third (600).
 # the attract screen is night.
 #              sky top      sky middle    sky horizon   far field    grass dark   grass light
 #              (the three sky colours are dithered together, see sky_band)
 PALETTE = [
     dict(sky0=(0, 1, 2), sky1=(1, 2, 3), sky2=(2, 3, 3), far=(0, 1, 0), g0=(0, 2, 1), g1=(1, 2, 1)),   # day
-    dict(sky0=(1, 1, 3), sky1=(2, 2, 3), sky2=(3, 2, 1), far=(1, 1, 0), g0=(0, 2, 0), g1=(1, 2, 0)),   # golden
+    dict(sky0=(1, 1, 3), sky1=(2, 2, 3), sky2=(3, 2, 1), far=(1, 1, 0), g0=(0, 2, 0), g1=(1, 2, 0)),   # sunset
     dict(sky0=(1, 0, 1), sky1=(2, 0, 2), sky2=(3, 1, 1), far=(1, 0, 1), g0=(0, 1, 0), g1=(0, 2, 0)),   # dusk
     dict(sky0=(0, 0, 1), sky1=(0, 0, 1), sky2=(1, 0, 1), far=(0, 0, 0), g0=(0, 0, 0), g1=(0, 1, 0)),   # night
 ]
@@ -167,7 +163,7 @@ class Game:
     def frame(self, left=0, right=0, accel=0, brake=0, start=0):
         """one frame tick. everything is decided from the pre-frame state,
         as the hardware does on a single clock edge."""
-        self.braking = bool(brake)          # renderer: the brake button as currently held
+        self.braking = bool(brake)          # renderer; the brake button as currently held
         sec_tick = (self.sec_div == 59)
         fc = self.sec_div & 7
         secs_zero = (self.secs == 0)
@@ -178,10 +174,10 @@ class Game:
         odo_next = (self.odo + self.speed) % seg_len    # the register wraps at the segment boundary
         score_cross = ((odo_next >> 9) & 1) != ((self.odo >> 9) & 1)
 
-        # time extension: +20 s each time the score reaches another 200
+        # time extension; +20 s each time the score reaches another 200
         # (199 -> 200, 399, 599, 799 -> 800). it plays the chirp, same as a new
         # game. secs never goes past 53 in play (200 points take >= 27 s), so
-        # 6 bits need no cap.
+        # 6 bits need no cap
         ext = (self.enable_score and playing and score_cross and
                self.score % 100 == 99 and (self.score // 100) % 2 == 1 and self.score // 100 != 9)
         new_game = self.game_over and secs_zero and bool(start)
@@ -242,7 +238,7 @@ class Game:
         else:
             # not crashed: |player_x| <= 223 and |delta| <= 19, so the 9 bit
             # register can't wrap. (on a crash frame px_next can overflow, but
-            # it's thrown away, in the rtl as well as here.)
+            # it's thrown away, in the rtl as well as here.
             assert -256 <= px_next <= 255
             self.player_x = px_next
             if crashing:
@@ -294,11 +290,11 @@ def star_at(x, y):
 
 # ---------------------------------------------------------------- scenery
 # mountains and a treeline in the 64 rows above the horizon. the shapes are the
-# ones the hardware gets almost for free (see renderer.v); the model just writes
-# them down as geometry.
+# ones the hardware gets almost for free (see renderer.v); this model just writes
+# them down as geometry
 MOUNTAIN_ROWS = 64                  # y 96..159
 PEAK_PITCH = 256                    # peaks at x = 64, 320, 576 (less the ridge jitter)
-ROCK_LIT = [(2, 2, 2), (2, 1, 1), (2, 0, 1), (1, 0, 1)]   # day, golden hour, dusk, night
+ROCK_LIT = [(2, 2, 2), (2, 1, 1), (2, 0, 1), (1, 0, 1)]   # day, sunset, dusk, night
 
 
 def ridge(y):
@@ -309,18 +305,18 @@ def ridge(y):
 
 
 def scenery_at(x, y):
-    """what stands at a sky pixel: None, 'front' or 'back' (firs), 'rock',
+    """what stands at a sky pixel: None, 'front' or 'back' (trees), 'rock',
     'rock_lit', 'snow' or 'snow_lit'."""
     alt = HORIZON - 1 - y                               # rows above the horizon
     if not 0 <= alt < MOUNTAIN_ROWS:
         return None
     if alt < 32:                                        # the treeline, y 128..159
         row = 31 - alt                                  # 0 at the top
-        width = (row >> 2) + (row & 3)                  # a fir widens 1 px a row, and steps back 2 every 4th row
-        u = (x & 7) if (x & 8) else 7 - (x & 7)         # distance from the trunk, firs 16 px apart
+        width = (row >> 2) + (row & 3)                  # a tree widens 1 px a row, and steps back 2 every 4th row
+        u = (x & 7) if (x & 8) else 7 - (x & 7)         # distance from the trunk, trees 16 px apart
         col = x >> 4
-        short_f = (col ^ (col >> 2) ^ (col >> 3)) & 1   # front row: a hash of the column picks the short firs
-        short_b = ((x >> 3) ^ col) & 1                  # back row: every other fir is short
+        short_f = (col ^ (col >> 2) ^ (col >> 3)) & 1   # front row: a hash of the column picks the short trees
+        short_b = ((x >> 3) ^ col) & 1                  # back row: every other tree is short
         if u + 4 * short_f < width:
             return "front"
         if (7 - u) + 2 * short_b < width:               # the back row stands in the front row's gaps
@@ -403,9 +399,9 @@ def pixel(g, rows, x, y):
     # sky, far field, road
     if y < HORIZON:
         what = scenery_at(x, y)
-        if what == "front":                             # the firs in front: the far field's colour
+        if what == "front":                             # the trees in front: the far field's colour
             return rgb6(*P["far"])
-        if what == "back":                              # the firs behind them: dark grass
+        if what == "back":                              # the trees behind them: dark grass
             return rgb6(*P["g0"])
         if what == "snow_lit":
             return WHITE
@@ -440,7 +436,7 @@ def render(g):
 def audio(g, vc):
     """the 1-bit audio output (uio_out[7]) on scanline vc. every tone is a
     bit of the line counter, so there are no oscillators: bit k is a square
-    wave at 31 469 / 2^(k+1) hz. first match wins:
+    wave at 31 469 / 2^(k+1) hz. first match wins
 
       attract screen    silent
       crash             noise: vc[2] mixed with vc[1], vc[3] and vc[5] under
@@ -465,7 +461,7 @@ def audio(g, vc):
 
 
 def rgb_to_uo(rgb, hsync=1, vsync=1):
-    """pack a 6-bit {r1,r0,g1,g0,b1,b0} colour the way uo_out carries it."""
+    """pack a 6-bit {r1,r0,g1,g0,b1,b0} colour the way uo_out carries it"""
     r1, r0 = (rgb >> 5) & 1, (rgb >> 4) & 1
     g1, g0 = (rgb >> 3) & 1, (rgb >> 2) & 1
     b1, b0 = (rgb >> 1) & 1, rgb & 1

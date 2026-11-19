@@ -7,11 +7,11 @@
  * each digit cell is 4 columns wide (3 glyph columns and a 1 column gap) and 5
  * rows tall, and the renderer draws every dot at 4 x 4 pixels, so a digit ends
  * up 16 px wide and 20 px tall. it's addressed by digit index, column and row,
- * and the gap column (dcol = 3) is masked off by the renderer.
+ * and the gap column (dcol = 3) is masked off by the renderer
  *
  * the font is written as a table of (digit, row) -> three dots, rather than as
  * a 15 bit glyph with an indexed bit select, which hands the synthesiser a flat
- * 7 input truth table to squash down.
+ * 7 input truth table to squash down
  */
 
 `default_nettype none

@@ -3,19 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * top level of tiny driver, a pseudo 3d racing game on one gf180 tile that
- * drives a vga monitor through the tinyvga pmod. there's no framebuffer, so
- * every pixel is worked out from ~70 bits of game state the moment the
- * monitor asks for it (racing the beam).
+ * drives a vga monitor through the tinyvga pmod
  *
  * everything runs on one 25.175 mhz clock, split into three groups of logic
- * that each work at the slowest rate they can get away with:
  *
- *   gamelogic   once per frame   (vertical blanking,  ~36 000 idle clocks)
- *   lines  once per line    (horizontal blanking,    160 idle clocks)
- *   renderer     every clock      (visible pixels, comparisons only)
- *
- * data only ever flows downward (frame -> line -> pixel), so there's no
- * feedback, no handshaking and no second clock.
+ *   gamelogic   per frame        (vertical blanking,  ~36 000 idle clocks)
+ *   lines       per line         (horizontal blanking,    160 idle clocks)
+ *   renderer    per pixel(clock) (visible pixels, comparisons only)
  *
  * pin map (tinyvga pmod on uo_out, tiny tapeout gamepad pmod on ui_in[6:4]):
  *
@@ -26,23 +20,20 @@
  *
  * reset is active low, and synchronous everywhere except the two video
  * counters (see vga.v). the rule i follow for what gets a reset:
- *   - game and control state: reset
- *   - datapath registers that are always loaded before they're read: no reset
- *     (see each module header), which saves a gate per ff on a tile where
- *     every gate counts
- *   - registers whose input already sits at its reset value for as long as the
- *     chip is in reset (the two syncs, the audio pin): no reset either
- * most of the game state gets its reset for free: the frame strobes are held
+ *   - game and control state = reset
+ *   - datapath registers that are always loaded before they're read = no reset
+ *     (see each module header), this saves a gate per flip flop
+ *   - registers whose input already sits at its reset value = no reset [for as long as the
+ *     chip is in reset (the two syncs, the audio pin)]
+ * most of the game state gets its reset for free because the frame strobes are held
  * high during reset, and the frame update already has a branch that loads
- * the power up state (see gamelogic.v).
+ * the power up state (see gamelogic.v)
  *
  * rst_n is registered on chip before it's used, as a three stage chain with
- * one tap per group of blocks. the pin arrives late (the flow assumes 20% of
- * the clock period of external delay), so three small trees that start at
- * ffs keep reset off the critical path. the groups enter and leave reset
+ * one tap per group of blocks. the pin arrives late, so three small trees that start at
+ * flip flops keep reset off the critical path. the groups enter and leave reset
  * 1, 2 and 3 clocks after the pin, and nothing cares about that order,
- * because the game only moves on frame_tick, hundreds of thousands of clocks
- * later.
+ * because the game only moves on frame_tick, hundreds of thousands of clock cycles later
  */
 
 `default_nettype none
@@ -58,19 +49,20 @@ module tt_um_tinydriver (
     input  wire       rst_n     // synchronous reset, active low
 );
 
-  // feature switches: set one to 0 to rip out that feature and its logic if
-  // the tile is short on area. nothing else changes.
+  // feature switches (this was really important in earlier versions to meet tile utilization, kept it just in case)
+  // set one to 0 to rip out that feature and its logic if the tile is short on area without changing anything else
+  // everything fits now, good to have anyway
   localparam ENABLE_SCORE = 1;
-  localparam ENABLE_STARS = 1;   // night-time stars
+  localparam ENABLE_STARS = 1;   // night time stars
 
-  // uio[7] is the audio output (tiny tapeout audio pmod); the rest are unused inputs.
+  // uio[7] is the audio output (tiny tapeout audio pmod); the rest are unused inputs
   wire audio_out;
   assign uio_out = {audio_out, 7'd0};
   assign uio_oe  = 8'b1000_0000;
 
   // ----------------------------------------------------------------- reset
   // a chain, not three parallel copies, because synthesis would merge
-  // identical parallel ffs back into one with the whole fan-out.
+  // identical parallel ffs back into one with the whole fan-out
   reg rst_t_n;   // colour output and the two frame strobes
   reg rst_g_n;   // game state: ~30 gates, not one per ff (see gamelogic.v)
   reg rst_c_n;   // gamepad receiver and audio
@@ -78,7 +70,7 @@ module tt_um_tinydriver (
   // rst_v_n is the async reset of the two video counters, the only reset the
   // timing block has (see vga.v). it's the same value as rst_t_n, but
   // gets its own name because a net shouldn't be both an async reset and
-  // ordinary data. if synthesis merges the two, that's fine.
+  // ordinary data. its fine if synthesis merges the two
   reg rst_v_n;
 
   always @(posedge clk) begin
@@ -107,27 +99,27 @@ module tt_um_tinydriver (
       .vc_n    (pix_y_n)
   );
 
-  // the renderer's view of the row: same number as pix_y, but bits 5:4 come
-  // from their second copy so the busiest row bits have fewer loads (see vga.v).
+  // the renderer's view of the row; same number as pix_y, but bits 5:4 come
+  // from their second copy so the busiest row bits have fewer loads (see vga.v)
   wire [9:0] pix_y_px = {pix_y[9:6], ~pix_y_n, pix_y[3:0]};
 
-  // the frame tick: the first clock of vertical blanking (480, 0), where the
+  // the frame tick is the first clock of vertical blanking (480, 0), where the
   // whole game takes one step. it's decoded one clock early, at (479, 799),
   // and registered, because it steers ~70 ffs and a fan-out that big should
   // start at a ff, not at the end of a compare. "hc is 799" is line_end,
   // already a ff, so the compare is only the line number, and only nine bits
   // of it: 479 + 512 is past the last line, so vc's top bit never matters.
   //
-  // two copies, each driving about half of the game state: frame_tick for the
+  // two copies, each driving about half of the game state; frame_tick for the
   // control state, frame_tick_b for odo, lfsr and score. the second is stored
-  // inverted so synthesis can't merge them back into one ff with all the loads.
+  // inverted so synthesis can't merge them back into one ff with all the loads
   //
   // both are also held high on every clock the game is in reset, which is what
   // lets gamelogic take its reset through the frame update instead of through
   // a gate on every ff. they come from rst_t_n, one stage up the chain, so
   // they rise and fall on the same clocks as rst_g_n. a real frame can't be
   // due as reset ends, since the video counters left reset one clock earlier
-  // at (0, 0).
+  // at (0, 0)
   //
   // frame_step is a third copy, for the counters that step by a gated addend
   // (speed, curve, secs, sec_div), where the strobe sits in front of an adder
@@ -136,7 +128,7 @@ module tt_um_tinydriver (
   // landed behind the third had the slowest path on the chip (2.7 ns to spare).
   // this copy has six loads and needs no buffer. it isn't held high in reset
   // (reset loads those counters outright anyway), so it's a different function
-  // from the other two and synthesis can't merge it with them.
+  // from the other two and synthesis can't merge it with them
   wire frame_due = line_end && (pix_y[8:0] == 9'd479);
   wire tick_next = frame_due | !rst_t_n;      // a frame, or reset
   reg  frame_tick;

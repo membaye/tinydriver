@@ -4,10 +4,10 @@
  *
  * vga timing module, the 640x480 @ 60 hz timing generator
  *
- * two free running counters are the only timing state in the whole design:
+ * two free running counters are the only timing state in the whole design,
  * hc counts clocks across a line (0..799) and vc counts lines down a frame
  * (0..524). while a pixel is visible, hc is its x and vc is its y, and
- * everything else on the chip is decoded from those two numbers.
+ * everything else on the chip is decoded from those two numbers
  *
  *              visible  front  sync  back   total
  *   line (hc)    640     16     96    48     800 clocks   hsync low 656..751
@@ -17,34 +17,34 @@
  *
  * hsync and vsync are registered, so they lag hc/vc by one clock. the colour
  * outputs in the renderer are registered the same way, so sync and colour
- * reach the pins lined up.
+ * reach the pins lined up
  *
  * the end of the line is a ff, line_end, not a comparator. "hc is 799" wraps
  * hc, steps vc and starts the frame strobes, and as a ten bit compare it sat
  * at the front of every one of those paths, behind the fan-out buffers of the
  * counter bits it read: the seven slowest paths on the chip, two of them
  * failing at the slow corner. now it's decoded a clock early, at 798, and
- * registered, so all of that starts at a lightly loaded ff.
+ * registered, so all of that starts at a lightly loaded ff
  *
- * cheeky optimization: the counters wrap by clearing bits, not by loading
+ * good optimization here as well; the counters wrap by clearing bits, not by loading
  * zero. one past the last count is 800 or 525, and only the bits that are
  * set in those two numbers need clearing to make it zero, so that's three
  * gates on hc and four on vc, where a load would put a gate on every bit.
  * vc has no enable either: it adds line_end, so the adder itself holds it
- * for the other 799 clocks of the line.
+ * for the other 799 clocks of the line
  *
  * vc[5:4] exist twice. those two row bits are read all over the chip (the car
  * and font rows, the hud windows, the sun, the stars and the counter's own
  * logic), and with 19 and 16 loads they started the slowest path in the
  * design, behind two levels of fan-out buffers. vc_n is a second copy just
  * for the renderer, so each copy drives about half. it's kept inverted so
- * synthesis can't merge it back into vc.
+ * synthesis can't merge it back into vc
  *
- * line_end, hsync, vsync and vc_n have no reset. all four are rewritten every
+ * line_end, hsync, vsync and vc_n have no reset since all four are rewritten every
  * clock from the two counters, which are reset, so within a clock of hc and
  * vc being held at zero, line_end is 0, both syncs are idle (high) and vc_n is
  * 11. the syncs used to have a reset of their own, but it could only ever load
- * the value they were about to take anyway.
+ * the value they were about to take anyway
  *
  * hc and vc are the only registers on the chip with an async reset, using the
  * library's reset ff instead of a gate in front of a normal one. every other
@@ -58,7 +58,7 @@
  * reset pin on the ff itself can't be rearranged. arst_n comes from a ff, so
  * it still ends on a clock edge, it just starts one clock sooner. the colours
  * keep a synchronous reset and the syncs are idle for as long as the counters
- * are held, so no video pin can tell the difference.
+ * are held, so no video pin can tell the difference
  */
 
 `default_nettype none
@@ -89,7 +89,7 @@ module vga (
   // goes past 799, and bits 9 and 8 are only both set from 768 on, where bits
   // 7:5 are still zero, so seven bits are enough to name 798 and the other
   // three need no test. (the renderer used to keep a ff for "hc is 768..799";
-  // this one took its place, so the strobe cost no extra register.)
+  // this one took its place, so the strobe cost no extra register)
   always @(posedge clk)                                         // a decode of hc, no reset needed
     line_end <= hc[9] && hc[8] && (hc[4:0] == 5'b11110);
 
@@ -97,7 +97,7 @@ module vga (
   // after 799 comes 800 = 11_0010_0000. clearing its three set bits is the
   // wrap to zero, since the other seven bits of the increment are zero already.
   // hc_next is shared with the line engine, which decodes its strobes from it
-  // one clock early and registers them (see lines.v).
+  // one clock early and registers them (see lines.v)
   wire [9:0] hc_inc = hc + 10'd1;
   assign hc_next = {hc_inc[9:8] & {2{!line_end}},               // bits 9 and 8 of 800
                     hc_inc[7:6],
@@ -108,7 +108,7 @@ module vga (
   // vc adds line_end: +1 on the last clock of a line, +0 on all the others.
   // the last line is 524 = 10_0000_1100, the only count vc ever reaches with
   // bits 9, 3 and 2 all set, so those three bits are the whole decode. one
-  // past it is 525 = 10_0000_1101, and clearing those four bits is the wrap.
+  // past it is 525 = 10_0000_1101, and clearing those four bits is the wrap
   wire       frame_end = line_end && vc[9] && vc[3] && vc[2];   // the last clock of line 524
   wire [9:0] vc_inc    = vc + {9'd0, line_end};
   wire [9:0] vc_next   = {vc_inc[9]   & !frame_end,             // bit 9 of 525

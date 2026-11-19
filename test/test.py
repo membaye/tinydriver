@@ -3,18 +3,17 @@
 """
 cocotb tests for tt_um_tinydriver
 
-these run the actual chip (the rtl, or the gate level netlist) in a simulator
-and check it against model.py, the plain python version of the game. all
-sampling happens on the falling edge of clk, once everything launched by the
-rising edge before it has settled.
+these run the asic (rtl/gate level netlist) in a simulator
+and check it against model.py, all sampling happens on the falling edge of clk, 
+once everything driven by the rising edge before it has settled
 
-black box tests (run in both rtl and gate level simulation, only touch the pins):
+black box tests (run in both rtl and gate level simulation, only touch the pins)
   test_reset        outputs defined, syncs idle, attract screen sky after reset
   test_vga_timing   sync pulse widths and positions, 800 x 525 frame
   test_frame_match  one full frame compared pixel by pixel with model.py
   test_gamepad      gamepad pmod serial protocol, lock in and raw pin masking
 
-white box tests (rtl only, they poke internal registers to skip ahead):
+white box tests (rtl only, they poke internal registers to skip ahead)
   test_divider      every road row, both divisions
   test_gameplay     2000 frames of random driving against the model
 """
@@ -50,7 +49,7 @@ async def start(dut):
     dut.rst_n.value = 1
     # rst_n is registered on chip in a three stage chain (see the top level),
     # so the blocks leave reset 1-3 clocks after the pin. let it finish before
-    # the white box tests start poking internal registers.
+    # the white box tests start poking internal registers
     await ClockCycles(dut.clk, 3)
     await FallingEdge(dut.clk)
 
@@ -58,7 +57,7 @@ async def start(dut):
 def uo(dut):
     """uo_out as an integer; an undefined (x/z) bit reads as 0 and is
     flagged by uo_defined(), so gate level x propagation is reported
-    rather than crashing the helper."""
+    rather than crashing the helper"""
     return int(str(dut.uo_out.value).lower().replace("x", "0").replace("z", "0"), 2)
 
 
@@ -76,7 +75,7 @@ def vsync(dut):
 
 
 async def tick(dut, n=1):
-    """advance n clocks, landing on a falling edge."""
+    """advance n clocks, landing on a falling edge"""
     await ClockCycles(dut.clk, n, rising=False)
 
 
@@ -88,7 +87,7 @@ async def wait_while(dut, level, sync, limit):
     how many clocks that was. it fails, rather than waits for ever, if the
     sync bit is undefined or doesn't change within `limit` clocks: in a
     gate level run an x on a sync pin reads as 0, and a plain while loop on
-    it never ends."""
+    it never ends"""
     n = 0
     while sync(dut) == level:
         bit = str(dut.uo_out.value).lower()[0 if sync is hsync else 4]
@@ -100,11 +99,11 @@ async def wait_while(dut, level, sync, limit):
 
 
 async def wait_for_frame_start(dut, settle=False):
-    """return when the next falling edge will show pixel (0, 0).
+    """return when the next falling edge will show pixel (0, 0)
 
     the frame tick (line 480) precedes the vsync pulse (lines 490-491). with
     settle=True an extra frame is skipped so that a frame tick is guaranteed
-    to have sampled the inputs as they are now, wherever we are in the frame."""
+    to have sampled the inputs as they are now, wherever we are in the frame"""
     if settle:
         await wait_while(dut, 0, vsync, FRAME)
         await wait_while(dut, 1, vsync, FRAME)
@@ -116,7 +115,7 @@ async def wait_for_frame_start(dut, settle=False):
 
 
 async def pixel_at(dut, x, y):
-    """colour of pixel (x, y) in the first frame that reflects the current inputs."""
+    """colour of pixel (x, y) in the first frame that reflects the current inputs"""
     await wait_for_frame_start(dut, settle=True)
     await tick(dut, y * 800 + x + 1)
     return model.uo_to_rgb(uo(dut))
@@ -163,7 +162,7 @@ async def test_vga_timing(dut):
 @cocotb.test()
 async def test_frame_match(dut):
     """with no input the car doesn't move, so the second frame after reset
-    (the first one after a frame tick) must equal the model after one frame."""
+    (the first one after a frame tick) must equal the model after one frame"""
     await start(dut)
     g = model.Game()
     g.frame()
@@ -183,7 +182,7 @@ async def test_frame_match(dut):
 
 
 async def pad_frame(dut, bits, period=6):
-    """clock `bits` (first bit first, 1 = pressed) into the pmod lines, then latch."""
+    """clock `bits` (first bit first, 1 = pressed) into the pmod lines, then latch"""
     base = int(dut.ui_in.value) & 0x8F
     for b in bits:
         wire = 1 if b else 0                       # active high on the wire
@@ -205,7 +204,7 @@ def pad_bits(b=0, y=0, sel=0, st=0, up=0, down=0, left=0, right=0, a=0, x=0, l=0
 
 async def tail_light(dut):
     """black box probe of the merged brake button: the tail lights are bright
-    red while braking. samples the left tail light (x 244, row 420)."""
+    red while braking. samples the left tail light (x 244, row 420)"""
     return await pixel_at(dut, 244, 420)
 
 
@@ -234,16 +233,15 @@ async def test_gamepad(dut):
 @cocotb.test(skip=GL)
 async def test_divider(dut):
     """every road row, both divisions, and what is built from them; then the
-    mountain rows, which reuse the same registers. the
-    quotient has no register of its own: it's collected in rc[9:0], the bend
-    already inverted when the curve is negative, and at hc 672 the road centre
-    is written over it."""
+    mountain rows, which reuse the same registers. the quotient has no register 
+    of its own; it's collected in rc[9:0], the bend already inverted when the 
+    curve is negative, and at hc 672 the road centre is written over it"""
     await start(dut)
     vga, line = dut.user_project.u_vga, dut.user_project.u_line
     await tick(dut, 800)                                     # one whole line, so that every line register is loaded
     # sky rows first: there the same registers describe the mountains. the
     # half-width is twice the (negative) dy and the centre is the ridge,
-    # whatever the curve.
+    # whatever the curve
     for vc in (0, 37, 94, 95, 126, 127, 157, 158):
         for curve in (0, 15, -15):
             game(dut).curve.value = curve & 31
@@ -282,7 +280,7 @@ async def test_gameplay(dut):
     """jump straight to each frame tick and compare every state register
     with the model over 2000 frames of random driving. the jump is to
     (798, 479): line_end is decoded from hc 798 and registered, and the frame
-    strobes are built from it, so the update lands three clocks later."""
+    strobes are built from it, so the update lands three clocks later"""
     await start(dut)
     g = model.Game()
     rnd = random.Random(42)
@@ -313,8 +311,8 @@ async def test_gameplay(dut):
 
 @cocotb.test(skip=GL)
 async def test_attract(dut):
-    """power up and game end both land on the attract screen: the road scrolls,
-    controls are ignored, start is locked out for the 5 s hold, then accepted."""
+    """power up and game end both land on the attract screen; the road scrolls,
+    controls are ignored, start is locked out for the 5 s hold, then accepted"""
     await start(dut)
     gs = game(dut)
 
@@ -350,7 +348,7 @@ async def test_attract(dut):
 @cocotb.test(skip=GL)
 async def test_audio(dut):
     """put the game in each sound state and compare the audio pin with the
-    model on lines spread through one frame (no frame tick in between)."""
+    model on lines spread through one frame (no frame tick in between)"""
     await start(dut)
     gs, aud = game(dut), dut.user_project.u_aud
     cases = [
@@ -386,7 +384,7 @@ async def test_audio(dut):
 async def test_extension(dut):
     """time extensions and the curve ramp: start just below 100, 200, 800 and
     999 points at full speed and run model and rtl in lockstep across the
-    boundary, comparing every state register each frame."""
+    boundary, comparing every state register each frame"""
     await start(dut)
     gs, aud = game(dut), dut.user_project.u_aud
     rnd = random.Random(7)
