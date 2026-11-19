@@ -6,7 +6,9 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v
+PROJECT_SOURCES = tt_um_tinydriver.v vga.v controls.v gamepad.v \
+                  gamelogic.v depthdivider.v lines.v renderer.v \
+                  car.v score.v audio.v
 
 ifneq ($(GATES),yes)
 
