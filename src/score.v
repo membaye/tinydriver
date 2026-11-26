@@ -2,22 +2,22 @@
  * Copyright (c) 2026 Matthew Embaye
  * SPDX-License-Identifier: Apache-2.0
  *
- * score_digits -- three BCD digits in a 3 x 5 dot font.
+ * score digits module, three bcd digits in a tiny 3 x 5 dot font
  *
- * Each digit cell is 4 columns wide (3 glyph columns and a 1-column gap) and
- * 5 rows tall; the renderer draws every dot at 4 x 4 pixels, so a digit is
- * 16 px wide and 20 px tall.  Addressing is by digit index, column and row;
- * the gap column (dcol = 3) is masked by the renderer.
+ * each digit cell is 4 columns wide (3 glyph columns and a 1 column gap) and 5
+ * rows tall, and the renderer draws every dot at 4 x 4 pixels, so a digit ends
+ * up 16 px wide and 20 px tall. it's addressed by digit index, column and row,
+ * and the gap column (dcol = 3) is masked off by the renderer
  *
- * The font is written as a table of (digit, row) -> three dots rather than
- * as a 15-bit glyph with an indexed bit-select, which gives the synthesiser
- * a flat 7-input truth table to minimise.
+ * the font is written as a table of (digit, row) -> three dots, rather than as
+ * a 15 bit glyph with an indexed bit select, which hands the synthesiser a flat
+ * 7 input truth table to squash down
  */
 
 `default_nettype none
 
-module score_digits (
-    input  wire [11:0] score,   // {hundreds, tens, units}, BCD
+module score (
+    input  wire [11:0] score,   // {hundreds, tens, units}, bcd
     input  wire [1:0]  didx,    // 0 = hundreds, 1 = tens, 2 = units
     input  wire [1:0]  dcol,    // 0..2 glyph column (3 = gap)
     input  wire [2:0]  drow,    // 0..4 glyph row
@@ -33,7 +33,7 @@ module score_digits (
     endcase
   end
 
-  reg [2:0] dots;   // left dot is the MSB
+  reg [2:0] dots;   // left dot is the msb
   always @(*) begin
     case ({dval, drow})
       // 0

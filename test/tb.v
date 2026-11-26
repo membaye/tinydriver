@@ -1,8 +1,8 @@
 `default_nettype none
 `timescale 1ns / 1ps
 
-/* Testbench wrapper: instantiates the project and exposes its pins to the
-   cocotb tests in test.py.  The frame tests run for millions of clocks, so
+/* testbench wrapper: instantiates the project and exposes its pins to the
+   cocotb tests in test.py. the frame tests run for millions of clocks, so
    waveform dumping is off by default: run `make PLUSARGS=+dump` to write
    tb.fst (view it with gtkwave or surfer). */
 module tb ();
@@ -34,9 +34,9 @@ module tb ();
 `endif
       .ui_in  (ui_in),    // dedicated inputs
       .uo_out (uo_out),   // dedicated outputs
-      .uio_in (uio_in),   // IOs: input path
-      .uio_out(uio_out),  // IOs: output path
-      .uio_oe (uio_oe),   // IOs: enable path (active high: 0=input, 1=output)
+      .uio_in (uio_in),   // ios: input path
+      .uio_out(uio_out),  // ios: output path
+      .uio_oe (uio_oe),   // ios: enable path (active high: 0=input, 1=output)
       .ena    (ena),      // goes high when the design is selected
       .clk    (clk),      // clock
       .rst_n  (rst_n)     // not reset

@@ -17,7 +17,6 @@ down an endless winding road between pylons, trying to get as far as
 possible within a time limit. Five inputs, and VGA video signals out.
 
 ![Tiny Driver gameplay](conceptframe.png "Concept frame")
-Concept Frame
 
 ## System diagram
 
