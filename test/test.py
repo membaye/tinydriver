@@ -135,10 +135,10 @@ async def test_reset(dut):
     await start(dut)
     assert uo_defined(dut), "uo_out has undefined bits after reset: %s" % dut.uo_out.value
     assert hsync(dut) == 1 and vsync(dut) == 1, "syncs must idle high"
-    # the top row is sky; after reset the game is on the attract screen, which is night.
+    # the top row is sky; after reset the game is on the attract screen
     want = model.pixel(model.Game(), {}, 0, 0)
-    assert model.uo_to_rgb(uo(dut)) == want, "top row after reset must be the night sky"
-    # uio[7] is the audio output; it's silent on the attract screen.
+    assert model.uo_to_rgb(uo(dut)) == want, "top row after reset must be the day sky"
+    # uio[7] is the audio output; it's silent on the attract screen
     assert int(dut.uio_oe.value) == 0x80, "only uio[7] (audio) is an output"
     assert int(dut.uio_out.value) == 0, "audio must be silent after reset"
 

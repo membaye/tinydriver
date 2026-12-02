@@ -2,7 +2,7 @@
 
 # Tiny Driver
 
-Tiny Driver is a pseudo 3D racing game inspired by Atari's 1976 Night Driver, you drive down an endless winding road against a 60 second clock, and every 200 points buys 20 more seconds and moves the day on toward night where the roads continually turn tighter as your score rises. Veering off costs you a time penalty, so stay on the road. The goal is in the title of the original, drive until it's night!
+Tiny Driver is a pseudo 3D racing game on a single tiny tapeout GF180nm tile, inspired by Atari's Night Driver. You drive down an endless winding road against a 60 second clock, and every 200 points buys 20 more seconds and moves the day on toward night, where the roads continually turn tighter as your score rises. Veering off costs you a time penalty, so stay on the road. The goal is in the title of the original, drive until it's night!
 
 ![Tiny Driver at the four times of day](docs/gameplay.png)
 

@@ -9,17 +9,17 @@ You can also include images in this folder and reference them in the markdown. E
 
 # How it works
 
-Tiny Driver is a pseudo 3D racing game inspired by Atari's 1976 Night Driver, you drive down an endless winding road against a 60 second clock, and every 200 points buys 20 more seconds and moves the day on toward night where the roads continually turn tighter as your score rises. Veering off costs you a time penalty, so stay on the road. The goal is in the title of the original, drive until it's night!
+Tiny Driver is a pseudo 3D racing game on a single tiny tapeout GF180nm tile, inspired by Atari's 1976 Night Driver. You drive down an endless winding road against a 60 second clock, and every 200 points buys 20 more seconds and moves the day on toward night where the roads continually turn tighter as your score rises. Veering off costs you a time penalty, so stay on the road. The goal is in the title of the original, drive until it's night!
 
 The chip drives a VGA monitor directly (640 × 480 at 60 Hz, 64 colours) through the TinyVGA Pmod,
-reads five buttons or the Gamepad Pmod, and plays 1-bit sound effects. The ASIC holds about 70 bits of game state and works out the colour of every pixel at the moment the monitor asks for it. The road, kerbs, grass, mountains, trees, sun, car and score are all comparisons on the current pixel coordinate.
+reads five buttons or the Gamepad Pmod, and plays 1-bit sound effects. The ASIC holds about 70 bits of game state logic and defines every pixel the moment the monitor asks for it. The road, kerbs, grass, mountains, trees, sun, car and score are all comparisons on the current pixel coordinate.
 
 ![Tiny Driver Gameplay](gameplay.png)
 
 ## Features
 
 * 640 × 480 VGA at 60 Hz from a 25.175 MHz clock, 6-bit colour (RGB222)
-* Pseudo-3D road with perspective, bends and red and white kerbs, and grass bands that rush toward you
+* Pseudo 3D road with perspective, bends and red and white kerbs, and grass bands that rush toward you
 * Mountains with snow and lit faces, and two tone trees, all drawn reusing the road hardware
 * Four times of day (day, sunset, dusk, night) with a dithered sky gradient, a sun that sets, and stars at night
 * A 24 × 8 cell car with tail lights that brighten when braking, a "UW" plate (UWaterloo), and a crash animation

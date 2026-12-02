@@ -59,8 +59,8 @@ CURVE_EASE_FRAMES = 4               # the bend moves 1 unit toward its target ev
 TOP_SPEED = 63
 
 # time of day follows the time extensions, day below 200 points, sunset after the first
-# extension (200), dusk after the second (400), night from the third (600).
-# the attract screen is night.
+# extension (200), dusk after the second (400), night from the third (600)
+# the attract screen starts at day and fixes to whenever you run out of time
 #              sky top      sky middle    sky horizon   far field    grass dark   grass light
 #              (the three sky colours are dithered together, see sky_band)
 PALETTE = [
@@ -73,7 +73,7 @@ ROAD, KERB_R = rgb6(1, 1, 1), rgb6(3, 0, 0)
 
 
 def phase_of(g):
-    return 3 if g.game_over else min(g.score // 200, 3)
+    return min(g.score // 200, 3)
 
 
 FONT = {

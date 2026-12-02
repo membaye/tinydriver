@@ -49,9 +49,10 @@
  *
  * score: 0..199 = day   200..399 = sunset   400..599 = dusk   600+ = night
  *
- * the attract screen is night. each phase has its own sky, far field and grass
- * colours, the sun only shows by day (the moon by night), and stars only come
- * out at night, kinda pricy but worth it
+ * the attract screen starts at day, and fixes to whenevr you run out of time,
+ * each phase has its own sky, far field and grass colours, the sun only shows 
+ * by day (the moon by night), and stars only come out at night, kinda pricy 
+ * but worth it
  *
  * layout (every window is aligned so the decode is free)
  *
@@ -205,7 +206,7 @@ module renderer #(
   // ----------------------------------------------------------- time of day --> actually got the idea from google's dino run
   // half the hundreds digit is the number of extensions so far; score[10:9]
   // for 0..799, and night from 800 (score[11]) as well as from 600
-  wire [1:0] phase = (game_over || score[11]) ? 2'd3 : score[10:9];   // day, sunset, dusk, night
+  wire [1:0] phase = score[11] ? 2'd3 : score[10:9];   // day, sunset, dusk, night
   wire       night = (phase == 2'd3);
 
   // colours per phase, each one a 4:1 mux of constants

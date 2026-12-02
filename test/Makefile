@@ -1,5 +1,6 @@
-# Makefile
-# See https://docs.cocotb.org/en/stable/quickstart.html for more info
+# Makefile -- cocotb test flow for tt_um_tinydriver.
+# Matches the Tiny Tapeout GF180 template (ttgf-verilog-template); only
+# PROJECT_SOURCES differs.  See https://docs.cocotb.org/en/stable/quickstart.html
 
 # defaults
 SIM ?= icarus
